@@ -1,0 +1,14 @@
+{
+  "root": "D:\\LLM\\launchers",
+  "host": "0.0.0.0",
+  "port": 8765,
+  "scanDepth": 3,
+  "nameContains": "run",
+  "extension": ".bat",
+  "vramWarnPercent": 85,
+  "monitorIntervalSeconds": 2,
+  "auth": {
+    "enabled": true,
+    "token": ""
+  }
+}

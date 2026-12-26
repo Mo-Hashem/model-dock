@@ -1,0 +1,18 @@
+# Runtime configuration (contains the access token - never commit it)
+config.json
+
+# Console logs written by Model Dock
+logs/
+launchers/logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

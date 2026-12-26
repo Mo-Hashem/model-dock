@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#081017">
+  <title>Model Dock</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#catalogTitle">Skip to launchers</a>
+
+  <div id="bootView" class="boot-view" role="status" aria-live="polite">
+    <div class="brand-mark brand-mark-lg" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="6" width="24" height="7" rx="2.5"></rect>
+        <rect x="4" y="19" width="24" height="7" rx="2.5"></rect>
+        <circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"></circle>
+        <circle cx="9" cy="22.5" r="1" fill="currentColor" stroke="none"></circle>
+        <path d="M15 9.5h8M15 22.5h5"></path>
+      </svg>
+    </div>
+    <p class="boot-title">Model Dock</p>
+    <p id="bootText" class="muted small">Loading dashboard…</p>
+  </div>
+
+  <!-- Login -->
+  <div id="loginView" class="login-view" hidden>
+    <form id="loginForm" class="login-card" autocomplete="off" novalidate>
+      <div class="brand-mark brand-mark-lg" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="6" width="24" height="7" rx="2.5"></rect>
+          <rect x="4" y="19" width="24" height="7" rx="2.5"></rect>
+          <circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"></circle>
+          <circle cx="9" cy="22.5" r="1" fill="currentColor" stroke="none"></circle>
+          <path d="M15 9.5h8M15 22.5h5"></path>
+        </svg>
+      </div>
+      <p class="eyebrow">Local LLM control panel</p>
+      <h1>Model Dock</h1>
+      <p class="login-copy">Enter the access token printed in the Model Dock terminal on the machine running your models.</p>
+      <label class="field-label" for="tokenInput">Access token</label>
+      <input id="tokenInput" class="text-input token-input" name="token" type="text" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" inputmode="text" required>
+      <div id="loginError" class="form-error" role="alert" hidden></div>
+      <button id="loginBtn" type="submit" class="btn btn-primary btn-block">
+        <span class="btn-label">Unlock dashboard</span>
+      </button>
+      <p class="login-hint">The token is kept only in this browser and sent as a request header.</p>
+    </form>
+  </div>
+
+  <!-- Dashboard -->
+  <div id="appView" class="app-view" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="6" width="24" height="7" rx="2.5"></rect>
+              <rect x="4" y="19" width="24" height="7" rx="2.5"></rect>
+              <circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"></circle>
+              <circle cx="9" cy="22.5" r="1" fill="currentColor" stroke="none"></circle>
+              <path d="M15 9.5h8M15 22.5h5"></path>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Model Dock</h1>
+            <p id="rootLabel" class="brand-sub" title="">…</p>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <span id="connBadge" class="conn-badge" data-state="connecting" role="status" aria-live="polite">
+            <span class="conn-dot" aria-hidden="true"></span><span id="connText">Connecting</span>
+          </span>
+          <button id="rescanBtn" type="button" class="btn btn-ghost">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.1"></path><path d="M20 4v7h-7"></path></svg>
+            <span class="btn-label">Rescan</span>
+          </button>
+          <button id="settingsBtn" type="button" class="btn btn-ghost">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle></svg>
+            <span class="btn-label">Settings</span>
+          </button>
+          <button id="stopAllBtn" type="button" class="btn btn-danger-ghost" disabled>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+            <span class="btn-label">Stop all</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="app">
+      <section class="system-panel" aria-labelledby="systemHeading">
+        <div class="system-head">
+          <div class="section-title-wrap">
+            <span class="eyebrow" id="systemHeading">Machine resources</span>
+            <span id="systemUpdated" class="muted small"></span>
+          </div>
+        </div>
+        <div id="systemGrid" class="system-grid" aria-live="off"></div>
+      </section>
+
+      <div id="bannerRegion" class="banner-region"></div>
+
+      <section id="runningSection" class="running-section" aria-labelledby="runningTitle" hidden>
+        <div class="section-head">
+          <div class="section-title-wrap">
+            <span class="live-dot" aria-hidden="true"></span>
+            <h2 id="runningTitle">Running now</h2>
+            <span id="runningCount" class="count-pill">0</span>
+          </div>
+        </div>
+        <div id="runningGrid" class="running-grid"></div>
+      </section>
+
+      <section class="catalog-section" aria-labelledby="catalogTitle">
+        <div class="catalog-head">
+          <div>
+            <h2 id="catalogTitle">Launchers</h2>
+            <p id="catalogSummary" class="muted small">Loading catalog…</p>
+          </div>
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"></circle><path d="m20 20-4.2-4.2"></path></svg>
+            <input id="searchInput" type="search" placeholder="Search scripts or folders…" autocomplete="off" spellcheck="false" aria-label="Search scripts and folders">
+          </div>
+        </div>
+        <div id="catalog" class="catalog"></div>
+      </section>
+
+      <footer class="app-footer">
+        <span>Model Dock runs only in your browser session and on your local machine.</span>
+        <span id="footerRoot" class="mono"></span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Console drawer -->
+  <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+  <aside id="consoleDrawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="consoleTitle" hidden>
+    <header class="drawer-head">
+      <div class="drawer-title-wrap">
+        <span class="eyebrow">Process console</span>
+        <h2 id="consoleTitle">Console</h2>
+        <div id="consoleMeta" class="drawer-meta"></div>
+      </div>
+      <button id="consoleCloseBtn" type="button" class="icon-btn" aria-label="Close console">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+      </button>
+    </header>
+    <div class="drawer-toolbar">
+      <label class="check"><input type="checkbox" id="autoScrollChk" checked> Auto-scroll</label>
+      <label class="check"><input type="checkbox" id="wrapChk"> Wrap lines</label>
+      <div class="spacer"></div>
+      <button id="consoleCopyBtn" type="button" class="btn btn-small btn-ghost">Copy</button>
+      <button id="consoleDownloadBtn" type="button" class="btn btn-small btn-ghost">Download</button>
+    </div>
+    <div id="consoleViewport" class="console-viewport" tabindex="0">
+      <div id="consoleLines" class="console-lines"></div>
+      <div id="consoleEmpty" class="console-empty" hidden>No output yet.</div>
+    </div>
+    <button id="jumpLatestBtn" type="button" class="jump-latest" hidden>↓ Jump to latest</button>
+    <footer id="consoleActions" class="drawer-foot"></footer>
+  </aside>
+
+  <!-- Modal -->
+  <div id="modalRoot" class="modal-root" hidden>
+    <div class="modal-backdrop" data-modal-cancel="true"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalMessage" tabindex="-1">
+      <div id="modalIcon" class="modal-icon" aria-hidden="true"></div>
+      <h2 id="modalTitle"></h2>
+      <p id="modalMessage" class="modal-message"></p>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalError" class="form-error" role="alert" hidden></div>
+      <div class="modal-actions">
+        <button id="modalCancelBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="modalConfirmBtn" type="button" class="btn btn-primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <div class="noscript">Model Dock needs JavaScript enabled in your browser.</div>
+  </noscript>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
