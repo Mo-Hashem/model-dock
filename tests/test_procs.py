@@ -82,6 +82,49 @@ class LogBufferTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "nt", "Windows process control")
+class TreeSafetyTests(unittest.TestCase):
+    """Deterministic tests for the creation-time filtering in _tree_from_map."""
+
+    def _run_filter(self, known, pmap, created, not_before=1000):
+        with tempfile.TemporaryDirectory(prefix="dock-test-tree-") as tmp:
+            pm = procs.ProcessManager(Path(tmp) / "logs")
+            original = procs.ProcessManager._pid_create_time
+            procs.ProcessManager._pid_create_time = staticmethod(lambda pid: created.get(pid))
+            try:
+                return pm._tree_from_map(None, dict(known), pmap, not_before)
+            finally:
+                procs.ProcessManager._pid_create_time = staticmethod(original)
+
+    def test_unrelated_older_subtree_is_pruned(self):
+        # Dead seed 100 is reused as original parent of an old unrelated process
+        # (300, created before the run) and of a genuine detached child (200).
+        # 400 is a child of the old process and must be pruned with it; 500 is a
+        # genuine grandchild of 200 and must be kept.
+        pmap = {200: 100, 300: 100, 400: 300, 500: 200}
+        created = {200: 1600, 300: 500, 400: 1700, 500: 1800}
+        known, live = self._run_filter({100: 1500}, pmap, created)
+        self.assertIn(200, live)
+        self.assertIn(500, live)
+        self.assertNotIn(300, live)
+        self.assertNotIn(400, live)
+        self.assertIn(200, known)
+        self.assertIn(500, known)
+        self.assertNotIn(300, known)
+        self.assertNotIn(400, known)
+
+    def test_reused_pid_is_dropped(self):
+        # PID 100 is alive again but with a different creation time: reused.
+        known, live = self._run_filter({100: 1500}, {100: 4}, {100: 9999})
+        self.assertNotIn(100, live)
+        self.assertNotIn(100, known)
+
+    def test_older_alive_known_pid_is_dropped(self):
+        known, live = self._run_filter({100: 500}, {100: 4}, {100: 500})
+        self.assertNotIn(100, live)
+        self.assertNotIn(100, known)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows process control")
 class ProcessManagerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="dock-test-procs-"))

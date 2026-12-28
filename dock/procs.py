@@ -199,22 +199,13 @@ def snapshot_processes() -> dict[int, int]:
     return result
 
 
-def descendant_pids(roots: set[int] | list[int], process_map: dict[int, int]) -> set[int]:
-    """All live descendants of `roots` (roots themselves excluded)."""
-    children: dict[int, list[int]] = {}
-    for pid, ppid in process_map.items():
-        children.setdefault(ppid, []).append(pid)
-    seen = {int(r) for r in roots}
-    found: set[int] = set()
-    stack = list(seen)
-    while stack:
-        pid = stack.pop()
-        for child in children.get(pid, []):
-            if child not in seen:
-                seen.add(child)
-                found.add(child)
-                stack.append(child)
-    return found
+_FILETIME_EPOCH_DELTA = 11644473600  # seconds between 1601-01-01 and 1970-01-01
+_NOT_BEFORE_MARGIN = 10_000_000  # one second, in 100ns FILETIME units
+
+
+def _not_before(started_at: float) -> int:
+    """FILETIME threshold: only processes created at/after this are run members."""
+    return int((float(started_at) + _FILETIME_EPOCH_DELTA) * 10_000_000) - _NOT_BEFORE_MARGIN
 
 # ---------------------------------------------------------------------------
 # Logging helpers
@@ -520,7 +511,8 @@ class ProcessManager:
 
         run.proc = proc
         run.hjob = hjob
-        run.known_pids = {int(proc.pid): self._pid_create_time(int(proc.pid))}
+        created = self._pid_create_time(int(proc.pid))
+        run.known_pids = {int(proc.pid): created} if created is not None else {}
         run.started_at = time.time()
         run.started_mono = time.monotonic()
 
@@ -606,30 +598,75 @@ class ProcessManager:
         finally:
             _kernel32.CloseHandle(handle)
 
-    def _scan_tree(self, hjob: int | None, known: dict[int, int | None]) -> tuple[dict[int, int | None], set[int], dict[int, int]]:
-        """Validate tracked PIDs and return (known, live PIDs, process map).
+    def _tree_from_map(
+        self,
+        hjob: int | None,
+        known: dict[int, int | None],
+        pmap: dict[int, int],
+        not_before: int,
+    ) -> tuple[dict[int, int | None], set[int]]:
+        """Return (known, live PIDs) using an already-taken process snapshot.
 
-        Known PIDs are never dropped just because they exited: Toolhelp keeps
-        the original parent PID, so a detached child remains discoverable
-        through a parent that has already exited. If a PID has been reused by
-        a different process, it is dropped so unrelated processes are never
-        adopted or terminated.
+        Safety rule: only processes created at/after `not_before` (the run's
+        start) can be adopted or terminated. A retained dead PID may later be
+        reused as the original parent of unrelated processes (for example a
+        browser); those predate the run, so the whole subtree is pruned instead
+        of being adopted. PID reuse of a tracked PID is detected by creation
+        time and dropped as well.
         """
+        job_pids = set(self._job_pids(hjob)) if hjob is not None else set()
+        live: set[int] = set()
+        queue: list[int] = []
+        for pid, created in list(known.items()):
+            if pid in pmap:
+                current = self._pid_create_time(pid)
+                if current is not None:
+                    if current < not_before or (created is not None and current != created):
+                        del known[pid]  # unrelated older process or PID reuse
+                        continue
+                    live.add(pid)
+                    if created is None:
+                        known[pid] = current
+            queue.append(pid)  # dead PIDs still work as original parents
+        for pid in job_pids:
+            live.add(pid)
+            queue.append(pid)
+            if pid not in known:
+                known[pid] = self._pid_create_time(pid)
+
+        children: dict[int, list[int]] = {}
+        for pid, ppid in pmap.items():
+            children.setdefault(ppid, []).append(pid)
+        seen = set(queue)
+        while queue:
+            parent = queue.pop()
+            for child in children.get(parent, []):
+                if child in seen:
+                    continue
+                seen.add(child)
+                if child in job_pids:
+                    live.add(child)
+                    queue.append(child)
+                    continue
+                current = self._pid_create_time(child)
+                recorded = known.get(child)
+                if current is None or current < not_before:
+                    continue  # prune: never adopt old or unverifiable subtrees
+                if recorded is not None and recorded != current:
+                    continue  # PID reused by another process
+                live.add(child)
+                if child not in known:
+                    known[child] = current
+                queue.append(child)
+        return known, live
+
+    def _scan_tree(self, hjob: int | None, known: dict[int, int | None], not_before: int) -> tuple[dict[int, int | None], set[int], dict[int, int]]:
+        """Validate tracked PIDs and return (known, live PIDs, process map)."""
         pmap = snapshot_processes()
         if not pmap:
             # Snapshot failed: fall back to what the job and previous ticks reported.
             return known, set(known), pmap
-        for pid, created in list(known.items()):
-            if pid in pmap:
-                current = self._pid_create_time(pid)
-                if created is not None and current is not None and current != created:
-                    del known[pid]  # PID reused by another process
-        job_pids = set(self._job_pids(hjob)) if hjob is not None else set()
-        seeds = set(known) | job_pids
-        live = (seeds | descendant_pids(seeds, pmap)) & set(pmap.keys())
-        for pid in live:
-            if pid not in known:
-                known[pid] = self._pid_create_time(pid)
+        known, live = self._tree_from_map(hjob, known, pmap, not_before)
         return known, live, pmap
 
     @staticmethod
@@ -646,28 +683,19 @@ class ProcessManager:
                 _kernel32.CloseHandle(handle)
         return False
 
-    def _terminate_known(self, known: dict[int, int | None]) -> None:
+    def _terminate_known(self, known: dict[int, int | None], not_before: int) -> None:
         """Terminate the run's live tree using only PID snapshots.
 
         Deliberately avoids job handles here: a handle could already have been
-        closed by the watcher and reused by an unrelated job. Known PIDs are
-        validated by creation time so a reused PID is never terminated, while
-        dead known PIDs still serve as parents for detached children.
+        closed by the watcher and reused by an unrelated job. The same
+        creation-time filtering as the watcher is applied, so only processes
+        created during this run are ever terminated.
         """
         pmap = snapshot_processes()
         if not pmap:
             return
-        seeds: set[int] = set()
-        for pid, created in known.items():
-            if pid in pmap:
-                current = self._pid_create_time(pid)
-                if created is not None and current is not None and current != created:
-                    continue  # PID reused by another process
-            seeds.add(pid)
-        if not seeds:
-            return
-        tree = (seeds | descendant_pids(seeds, pmap)) & set(pmap.keys())
-        for pid in tree:
+        _known, live = self._tree_from_map(None, dict(known), pmap, not_before)
+        for pid in live:
             self._terminate_pid(pid)
 
     def stop(self, sid: str) -> dict[str, Any]:
@@ -684,15 +712,17 @@ class ProcessManager:
                 hjob = run.hjob
                 hjail = run.hjail
                 known = dict(run.known_pids)
+                not_before = _not_before(run.started_at)
                 # Discover the live tree BEFORE terminating the parents. The
                 # watcher may not have ticked yet, so a detached child could
                 # still be unknown; once cmd/alias die it can no longer be
                 # found reliably. Known PIDs are retained even after exit, so
-                # detached children are still found through original parents.
+                # detached children are still found through original parents,
+                # while creation-time filtering keeps unrelated processes out.
                 # The snapshot and handle termination happen under the same
                 # lock the watcher uses to close handles, so no handle can be
                 # reused mid-check.
-                known, _live, _pmap = self._scan_tree(hjob, known)
+                known, _live, _pmap = self._scan_tree(hjob, known, not_before)
                 if not run.finished:
                     run.known_pids = known
                 if hjob is not None:
@@ -704,14 +734,14 @@ class ProcessManager:
             # with the first termination. Sweep the live PID set until the
             # watcher finalizes, so nothing can slip through and keep the run
             # alive - or make Stop time out.
-            self._terminate_known(known)
+            self._terminate_known(known, not_before)
             deadline = time.monotonic() + 10.0
             while not run.finished_event.wait(0.2):
                 if time.monotonic() >= deadline:
                     break
                 with self._lock:
                     known = dict(run.known_pids)
-                self._terminate_known(known)
+                self._terminate_known(known, not_before)
             if not run.finished_event.is_set():
                 raise ProcessError("stop_timeout", "Timed out waiting for the process to stop.")
             with self._lock:
@@ -813,7 +843,7 @@ class ProcessManager:
                     known = dict(run.known_pids)
                     jailed = {p for p in run.jailed_pids}
                     stopping = run.stopping
-                known, live, pmap = self._scan_tree(hjob, known)
+                known, live, pmap = self._scan_tree(hjob, known, _not_before(run.started_at))
                 if pmap:
                     jailed &= set(pmap.keys())
                     if live and not stopping:
@@ -927,12 +957,10 @@ class ProcessManager:
         pmap = snapshot_processes() if entries else {}
         result: dict[str, dict[str, Any]] = {}
         for sid, run_id, hjob, started_at, known in entries:
-            job_pids = set(self._job_pids(hjob)) if hjob is not None else set()
             if pmap:
-                seeds = job_pids | set(known)
-                pids = (seeds | descendant_pids(seeds, pmap)) & set(pmap.keys())
+                _known, pids = self._tree_from_map(hjob, known, pmap, _not_before(started_at))
             else:
-                pids = job_pids | set(known)
+                pids = set(known) | (set(self._job_pids(hjob)) if hjob is not None else set())
             result[sid] = {
                 "runId": run_id,
                 "pids": sorted(pids),
