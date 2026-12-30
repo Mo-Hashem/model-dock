@@ -80,6 +80,12 @@ class LogBufferTests(unittest.TestCase):
         self.assertEqual(procs._clean_output_line("plain  "), "plain")
         self.assertEqual(procs._clean_output_line("\r"), "")
 
+    def test_clean_display_line_preserves_sgr_only(self):
+        self.assertEqual(procs._clean_display_line("\x1b[31mred\x1b[0m"), "\x1b[31mred\x1b[0m")
+        self.assertEqual(procs._clean_display_line("\x1b[2K\x1b[1;32mok\x1b[0m  "), "\x1b[1;32mok\x1b[0m")
+        self.assertEqual(procs._clean_display_line("\x1b]0;title\x07\x1b[36mcyan\x1b[0m"), "\x1b[36mcyan\x1b[0m")
+        self.assertEqual(procs._clean_display_line("\x1b[31m50%\r\x1b[32m100%\x1b[0m"), "\x1b[32m100%\x1b[0m")
+
 
 @unittest.skipUnless(os.name == "nt", "Windows process control")
 class TreeSafetyTests(unittest.TestCase):

@@ -211,8 +211,14 @@ def _not_before(started_at: float) -> int:
 # Logging helpers
 
 _ANSI_RE = re.compile(
-    r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))"
+    r"\x1B(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
 )
+_ANSI_SGR_EXACT_RE = re.compile(r"^\x1B\[[0-9;]*m$")
+
+
+def _keep_sgr_only(match: re.Match[str]) -> str:
+    seq = match.group(0)
+    return seq if _ANSI_SGR_EXACT_RE.match(seq) else ""
 
 LOG_MAX_LINES = 2000
 LOG_MAX_BYTES = 256 * 1024
@@ -269,6 +275,15 @@ def _clean_output_line(raw: str) -> str:
     line = _ANSI_RE.sub("", raw)
     if "\r" in line:
         # Progress bars use CR to overwrite the current line; keep the final state.
+        parts = [part for part in line.split("\r") if part != ""]
+        line = parts[-1] if parts else ""
+    return line.rstrip()
+
+
+def _clean_display_line(raw: str) -> str:
+    # Keep ANSI SGR color/style escapes for the dashboard console; strip cursor/OSC noise.
+    line = _ANSI_RE.sub(_keep_sgr_only, raw)
+    if "\r" in line:
         parts = [part for part in line.split("\r") if part != ""]
         line = parts[-1] if parts else ""
     return line.rstrip()
@@ -785,13 +800,14 @@ class ProcessManager:
             fd = proc.stdout.fileno()
 
             def emit(raw: str) -> None:
-                line = _clean_output_line(raw)
-                if not line:
+                plain = _clean_output_line(raw)
+                if not plain:
                     return
-                run.log.append(line)
+                display = _clean_display_line(raw)
+                run.log.append(display)
                 if log_fh is not None:
                     try:
-                        log_fh.write(line + "\n")
+                        log_fh.write(plain + "\n")
                     except OSError:
                         pass
 

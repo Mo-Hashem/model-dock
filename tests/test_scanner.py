@@ -90,9 +90,60 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(scanner.display_name("run_llama_cpp.bat"), "llama cpp")
         self.assertEqual(scanner.display_name("run_chat-demo.bat"), "chat demo")
         self.assertEqual(scanner.display_name("helper.bat"), "helper")
+        self.assertEqual(scanner.display_name("prune.bat"), "prune")
+        self.assertEqual(scanner.display_name("run-tp.bat", alias="qwen4-35b-a3b"), "qwen4-35b-a3b · tp")
+        self.assertEqual(scanner.display_name("run.bat", alias="qwen4-35b-a3b"), "qwen4-35b-a3b")
+        self.assertEqual(scanner.display_name("run-inkling-2-mini-gpu1.bat", alias="inkling-2-mini"), "inkling-2-mini · gpu1")
+        self.assertEqual(scanner.display_name("run-inkling-2-mini.bat", alias="inkling-2-mini"), "inkling-2-mini")
         self.assertEqual(scanner.script_id("a/b.bat"), scanner.script_id("A\\B.bat"))
         self.assertNotEqual(scanner.script_id("a/b.bat"), scanner.script_id("a/c.bat"))
         self.assertEqual(len(scanner.script_id("a/b.bat")), 16)
+
+    def test_extract_model_alias_and_composed_names(self):
+        touch(
+            self.root / "models" / "run-tp.bat",
+            '@echo off\r\n'
+            ':: --alias "wrong-comment"\r\n'
+            'REM --model-id "wrong-rem"\r\n'
+            '@REM --model "wrong-at-rem"\r\n'
+            'echo Launching --model "wrong-echo"\r\n'
+            'basalt serve model.basalt ^\r\n'
+            '  --alias "qwen4-35b-a3b" ^\r\n'
+            '  --port 11227\r\n',
+        )
+        touch(
+            self.root / "models" / "run-inkling-2-mini-gpu1.bat",
+            'ninfer-serve.exe m.ninfer --model-id "inkling-2-mini" --port 11235\r\n',
+        )
+        touch(
+            self.root / "models" / "run-var.bat",
+            'python server.py --model "%MODEL_NAME%"\r\n',
+        )
+        touch(
+            self.root / "models" / "run-chat.bat",
+            'python server.py --model=chat-demo-7b --port 8088\r\n',
+        )
+        catalog = scanner.scan_root(str(self.root), max_depth=3)
+        models = next(f for f in catalog["folders"] if f["path"] == "models")
+        by_file = {s["filename"]: s for s in models["scripts"]}
+        self.assertEqual(by_file["run-tp.bat"]["alias"], "qwen4-35b-a3b")
+        self.assertEqual(by_file["run-tp.bat"]["name"], "qwen4-35b-a3b · tp")
+        self.assertEqual(by_file["run-inkling-2-mini-gpu1.bat"]["name"], "inkling-2-mini · gpu1")
+        self.assertIsNone(by_file["run-var.bat"]["alias"])
+        self.assertEqual(by_file["run-var.bat"]["name"], "var")
+        self.assertEqual(by_file["run-chat.bat"]["name"], "chat-demo-7b · chat")
+
+    def test_disabled_folders_hide_exact_and_subfolders(self):
+        before = scanner.scan_root(str(self.root), max_depth=3)
+        catalog = scanner.scan_root(str(self.root), max_depth=3, disabled_folders=["SUB"])
+        self.assertNotEqual(before["revision"], catalog["revision"])
+        self.assertEqual(self.rel_paths(catalog), ["RUN_UPPER.BAT", "run_alpha.bat"])
+        self.assertEqual(catalog["scriptCount"], 2)
+        self.assertEqual(catalog["folderCount"], 1)
+        all_by_path = {f["path"]: f for f in catalog["allFolders"]}
+        self.assertFalse(all_by_path[""]["disabled"])
+        self.assertTrue(all_by_path["sub"]["disabled"])
+        self.assertTrue(all_by_path["sub/deep"]["disabled"])
 
     def test_find_script(self):
         catalog = scanner.scan_root(str(self.root), max_depth=3)
@@ -158,6 +209,16 @@ class CatalogManagerTests(unittest.TestCase):
         mgr.configure(root=str(other))
         self.assertEqual(mgr.root, str(other))
         self.assertEqual(mgr.get()["scriptCount"], 1)
+
+    def test_configure_disabled_folders(self):
+        touch(self.root / "hidden" / "run_hidden.bat")
+        mgr = scanner.CatalogManager(str(self.root), 3, max_age=3600)
+        self.assertEqual(mgr.get()["scriptCount"], 2)
+        mgr.configure(disabled_folders=["hidden"])
+        filtered = mgr.get()
+        self.assertEqual(filtered["scriptCount"], 1)
+        self.assertEqual(filtered["disabledFolders"], ["hidden"])
+        self.assertEqual(len(filtered["allFolders"]), 2)
 
     def test_returned_catalog_is_a_shallow_copy(self):
         mgr = scanner.CatalogManager(str(self.root), 3, max_age=3600)

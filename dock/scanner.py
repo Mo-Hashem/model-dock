@@ -14,8 +14,23 @@ REPARSE_POINT = 0x400
 MAX_DIRS_PER_SCAN = 20000
 MAX_SCRIPTS_PER_SCAN = 5000
 MAX_WARNINGS = 25
+MAX_ALIAS_READ_BYTES = 64 * 1024
 
 _NAT_RE = re.compile(r"(\d+)")
+_BAT_COMMENT_RE = re.compile(r"^\s*(?:::|@?rem(?:\s|$))", re.IGNORECASE)
+_BAT_ECHO_RE = re.compile(r"^\s*@?echo(?:\s|$)", re.IGNORECASE)
+_RUN_TOKEN_RE = re.compile(r"(?i)(?:^|(?<=[_\-\s.]))run(?:(?=[_\-\s.\d])|$)")
+_ALIAS_FLAGS = ("alias", "model-id", "model")
+_ALIAS_PATTERNS = [
+    re.compile(
+        rf'(?:^|\s)--{re.escape(flag)}(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|([^\s"\'^]+))',
+        re.IGNORECASE,
+    )
+    for flag in _ALIAS_FLAGS
+]
+
+_ALIAS_CACHE_LOCK = threading.Lock()
+_ALIAS_CACHE: dict[str, tuple[int, int, str | None]] = {}
 
 
 def natural_key(value: str) -> tuple[Any, ...]:
@@ -23,19 +38,125 @@ def natural_key(value: str) -> tuple[Any, ...]:
     return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts if part != "")
 
 
-def display_name(filename: str) -> str:
-    """Friendly label derived from a filename without losing meaningful words."""
-    stem = filename[:-4] if filename.lower().endswith(".bat") else filename
-    name = re.sub(r"[-_]+", " ", stem).strip()
-    if name.casefold().startswith("run "):
-        trimmed = name[4:].strip()
-        if trimmed:
-            name = trimmed
-    return name or stem
+def _clean_variant(filename: str, extension: str = ".bat") -> str:
+    ext = extension or ".bat"
+    stem = filename[: -len(ext)] if filename.casefold().endswith(ext.casefold()) else filename
+    # Remove the "run" token when standalone or delimited (preserves words like "prune").
+    stripped = _RUN_TOKEN_RE.sub(" ", stem)
+    cleaned = re.sub(r"[-_]+", " ", stripped)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _strip_alias_prefix(variant: str, alias: str) -> str:
+    if not variant or not alias:
+        return variant
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", alias) if t]
+    if not tokens:
+        return variant
+    pattern = r"^" + r"[\s\-_]*".join(re.escape(t) for t in tokens) + r"(?:[\s\-_]+|$)"
+    trimmed = re.sub(pattern, "", variant, flags=re.IGNORECASE).strip()
+    return trimmed
+
+
+def extract_model_alias(bat_path: str) -> str | None:
+    """Best-effort extraction of --alias / --model-id / --model from a .bat launcher."""
+    try:
+        st = os.stat(bat_path)
+    except OSError:
+        return None
+    cache_key = os.path.normcase(os.path.normpath(bat_path))
+    stamp = (int(st.st_mtime_ns), int(st.st_size))
+    with _ALIAS_CACHE_LOCK:
+        cached = _ALIAS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stamp[0] and cached[1] == stamp[1]:
+            return cached[2]
+
+    alias: str | None = None
+    try:
+        with open(bat_path, "rb") as fh:
+            raw = fh.read(MAX_ALIAS_READ_BYTES)
+        text = raw.decode("utf-8-sig", errors="replace")
+        active_lines: list[str] = []
+        for line in text.splitlines():
+            if _BAT_COMMENT_RE.match(line) or _BAT_ECHO_RE.match(line):
+                continue
+            stripped = line.rstrip()
+            if stripped.endswith("^"):
+                stripped = stripped[:-1]
+            active_lines.append(stripped)
+        command_text = " ".join(active_lines)
+        for pattern in _ALIAS_PATTERNS:
+            for match in pattern.finditer(command_text):
+                value = (match.group(1) or match.group(2) or match.group(3) or "").strip()
+                if not value or "%" in value or value.startswith("-"):
+                    continue
+                alias = value
+                break
+            if alias is not None:
+                break
+    except OSError:
+        alias = None
+
+    with _ALIAS_CACHE_LOCK:
+        if len(_ALIAS_CACHE) > 10000:
+            _ALIAS_CACHE.clear()
+        _ALIAS_CACHE[cache_key] = (stamp[0], stamp[1], alias)
+    return alias
+
+
+def display_name(filename: str, alias: str | None = None, extension: str = ".bat") -> str:
+    """Friendly label composed from the model alias and .bat name without 'run'."""
+    ext = extension or ".bat"
+    stem = filename[: -len(ext)] if filename.casefold().endswith(ext.casefold()) else filename
+    if alias:
+        variant = _strip_alias_prefix(_clean_variant(filename, ext), alias)
+        if variant:
+            return f"{alias} · {variant}"
+        return alias
+    cleaned = _clean_variant(filename, ext)
+    return cleaned or stem
 
 
 def script_id(rel_path: str) -> str:
     return hashlib.sha1(rel_path.replace("\\", "/").casefold().encode("utf-8")).hexdigest()[:16]
+
+
+def _normalize_disabled(disabled_folders: list[str] | set[str] | None) -> tuple[list[str], list[str]]:
+    if not disabled_folders:
+        return [], []
+    clean: list[str] = []
+    keys: list[str] = []
+    seen: set[str] = set()
+    for item in disabled_folders:
+        if not isinstance(item, str):
+            continue
+        parts = [p for p in item.replace("\\", "/").split("/") if p]
+        if not parts:
+            continue
+        norm = "/".join(parts)
+        key = norm.casefold()
+        if key not in seen:
+            seen.add(key)
+            clean.append(norm)
+            keys.append(key)
+    clean.sort(key=natural_key)
+    keys.sort()
+    return clean, keys
+
+
+def is_folder_disabled(rel_dir: str, disabled_keys: list[str] | set[str]) -> bool:
+    if not rel_dir or not disabled_keys:
+        return False
+    norm = rel_dir.replace("\\", "/").strip("/").casefold()
+    if not norm:
+        return False
+    for disabled in disabled_keys:
+        d = disabled.replace("\\", "/").strip("/").casefold()
+        if not d:
+            continue
+        if norm == d or norm.startswith(d + "/"):
+            return True
+    return False
 
 
 def _is_reparse_dir(entry: os.DirEntry[str]) -> bool:
@@ -57,26 +178,32 @@ def scan_root(
     max_depth: int = 3,
     name_contains: str = "run",
     extension: str = ".bat",
+    disabled_folders: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Scan root + max_depth folder levels below it for matching batch files.
 
     A folder at level N contains files at depth N (root files are level 0).
     Directories are visited through level max_depth; level max_depth+1 is never read.
+    Disabled folders (and their descendants) are omitted from `folders`, `scriptCount`,
+    and `folderCount`, while still appearing in `allFolders` for Settings.
     """
     scanned_at = time.time()
     warnings: list[str] = []
-    folders: list[dict[str, Any]] = []
+    all_folders: list[dict[str, Any]] = []
     needle = name_contains.casefold()
     ext = extension.casefold()
+    disabled_clean, disabled_keys = _normalize_disabled(disabled_folders)
 
     if not root or not os.path.isdir(root):
         catalog = {
             "root": root,
             "scanDepth": max_depth,
             "scannedAt": scanned_at,
-            "revision": hashlib.sha1(f"missing|{root}".encode("utf-8")).hexdigest()[:12],
+            "revision": hashlib.sha1(f"missing|{root}|{','.join(disabled_keys)}".encode("utf-8")).hexdigest()[:12],
             "warnings": [f"Root folder is unavailable: {root}"],
             "folders": [],
+            "allFolders": [],
+            "disabledFolders": disabled_clean,
             "scriptCount": 0,
             "folderCount": 0,
         }
@@ -84,7 +211,7 @@ def scan_root(
 
     stack: list[tuple[str, str, int]] = [(root, "", 0)]
     dirs_scanned = 0
-    total_scripts = 0
+    total_found_scripts = 0
     truncated = False
 
     while stack:
@@ -124,23 +251,27 @@ def scan_root(
             if needle not in lower:
                 continue
             rel_path = f"{rel_dir}/{name}" if rel_dir else name
+            alias = extract_model_alias(entry.path)
+            variant = _strip_alias_prefix(_clean_variant(name, extension), alias) if alias else _clean_variant(name, extension)
             matches.append(
                 {
                     "id": script_id(rel_path),
                     "filename": name,
-                    "name": display_name(name),
+                    "name": display_name(name, alias=alias, extension=extension),
+                    "alias": alias,
+                    "variant": variant,
                     "relPath": rel_path,
                 }
             )
 
         if matches:
             matches.sort(key=lambda s: natural_key(s["filename"]))
-            if total_scripts + len(matches) > MAX_SCRIPTS_PER_SCAN:
-                matches = matches[: max(0, MAX_SCRIPTS_PER_SCAN - total_scripts)]
+            if total_found_scripts + len(matches) > MAX_SCRIPTS_PER_SCAN:
+                matches = matches[: max(0, MAX_SCRIPTS_PER_SCAN - total_found_scripts)]
                 truncated = True
             if matches:
-                total_scripts += len(matches)
-                folders.append(
+                total_found_scripts += len(matches)
+                all_folders.append(
                     {
                         "path": rel_dir,
                         "label": rel_dir if rel_dir else "Root",
@@ -156,12 +287,32 @@ def scan_root(
     if truncated:
         _warn(warnings, "Scan stopped early because the folder tree is very large. Narrow the root or reduce folder depth.")
 
-    folders.sort(key=lambda f: (0 if f["path"] == "" else 1, natural_key(f["path"])))
+    all_folders.sort(key=lambda f: (0 if f["path"] == "" else 1, natural_key(f["path"])))
+
+    visible_folders: list[dict[str, Any]] = []
+    folder_summaries: list[dict[str, Any]] = []
+    visible_scripts = 0
+    for folder in all_folders:
+        disabled = is_folder_disabled(folder["path"], disabled_keys)
+        folder_summaries.append(
+            {
+                "path": folder["path"],
+                "label": folder["label"],
+                "depth": folder["depth"],
+                "scriptCount": len(folder["scripts"]),
+                "disabled": disabled,
+            }
+        )
+        if not disabled:
+            visible_folders.append(folder)
+            visible_scripts += len(folder["scripts"])
 
     signature = {
         "root": root,
         "scanDepth": max_depth,
-        "folders": [[f["path"], [s["relPath"] for s in f["scripts"]]] for f in folders],
+        "disabledFolders": disabled_keys,
+        "folders": [[f["path"], [[s["relPath"], s["name"]] for s in f["scripts"]]] for f in visible_folders],
+        "allFolders": [[f["path"], f["scriptCount"], f["disabled"]] for f in folder_summaries],
     }
     revision = hashlib.sha1(
         json.dumps(signature, ensure_ascii=False).encode("utf-8")
@@ -173,9 +324,11 @@ def scan_root(
         "scannedAt": scanned_at,
         "revision": revision,
         "warnings": warnings,
-        "folders": folders,
-        "scriptCount": total_scripts,
-        "folderCount": len(folders),
+        "folders": visible_folders,
+        "allFolders": folder_summaries,
+        "disabledFolders": disabled_clean,
+        "scriptCount": visible_scripts,
+        "folderCount": len(visible_folders),
     }
 
 
@@ -199,6 +352,7 @@ class CatalogManager:
         scan_depth: int,
         name_contains: str = "run",
         extension: str = ".bat",
+        disabled_folders: list[str] | None = None,
         max_age: float = 10.0,
     ):
         self._lock = threading.RLock()
@@ -206,6 +360,7 @@ class CatalogManager:
         self._scan_depth = scan_depth
         self._name_contains = name_contains
         self._extension = extension
+        self._disabled_folders = list(disabled_folders or [])
         self._max_age = max_age
         self._catalog: dict[str, Any] | None = None
         self._last_mono = 0.0
@@ -220,12 +375,24 @@ class CatalogManager:
         with self._lock:
             return self._scan_depth
 
-    def configure(self, root: str | None = None, scan_depth: int | None = None) -> None:
+    @property
+    def disabled_folders(self) -> list[str]:
+        with self._lock:
+            return list(self._disabled_folders)
+
+    def configure(
+        self,
+        root: str | None = None,
+        scan_depth: int | None = None,
+        disabled_folders: list[str] | None = None,
+    ) -> None:
         with self._lock:
             if root is not None:
                 self._root = root
             if scan_depth is not None:
                 self._scan_depth = scan_depth
+            if disabled_folders is not None:
+                self._disabled_folders = list(disabled_folders)
             self._last_mono = 0.0
 
     def get(self, force: bool = False) -> dict[str, Any]:
@@ -237,9 +404,13 @@ class CatalogManager:
                     self._scan_depth,
                     self._name_contains,
                     self._extension,
+                    self._disabled_folders,
                 )
                 self._last_mono = now
             # Return a shallow copy so callers cannot mutate the cache.
             catalog = dict(self._catalog)
             catalog["warnings"] = list(catalog["warnings"])
+            catalog["folders"] = list(catalog["folders"])
+            catalog["allFolders"] = list(catalog.get("allFolders", []))
+            catalog["disabledFolders"] = list(catalog.get("disabledFolders", []))
             return catalog

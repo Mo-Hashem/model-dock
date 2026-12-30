@@ -159,6 +159,30 @@ class ConfigFileTests(unittest.TestCase):
             self.load()
         self.assertEqual(ctx.exception.field, "auth.token")
 
+    def test_disabled_folders_validation(self):
+        self.load(root=str(self.root))
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["disabledFolders"] = ["sub\\nested\\", "SUB/nested", "other", "  "]
+        self.write_raw(data)
+        cfg = self.load()
+        self.assertEqual(cfg["disabledFolders"], ["other", "sub/nested"])
+
+        for bad in (
+            "not-a-list",
+            [123],
+            ["../outside"],
+            ["a/../b"],
+            ["C:\\Windows"],
+            ["/abs"],
+            ["."],
+        ):
+            with self.subTest(bad=bad):
+                data["disabledFolders"] = bad
+                self.write_raw(data)
+                with self.assertRaises(C.ConfigError) as ctx:
+                    self.load()
+                self.assertEqual(ctx.exception.field, "disabledFolders")
+
     def test_auth_disabled_override(self):
         cfg = self.load(root=str(self.root), auth_enabled=False)
         self.assertFalse(cfg["auth"]["enabled"])
@@ -197,6 +221,13 @@ class ApplySettingsTests(unittest.TestCase):
         self.assertEqual(changed, ["root"])
         self.assertEqual(new_cfg["root"], os.path.normpath(str(self.other)))
 
+    def test_disabled_folders_setting_change_and_noop(self):
+        new_cfg, changed = C.apply_settings(self.cfg, {"disabledFolders": ["B\\x", "a"]})
+        self.assertEqual(changed, ["disabledFolders"])
+        self.assertEqual(new_cfg["disabledFolders"], ["a", "B/x"])
+        _same, changed2 = C.apply_settings(new_cfg, {"disabledFolders": ["a", "b/x"]})
+        self.assertEqual(changed2, [])
+
     def test_unknown_and_invalid_payloads(self):
         with self.assertRaises(C.ConfigError):
             C.apply_settings(self.cfg, {"host": "127.0.0.1"})
@@ -221,6 +252,7 @@ class PublicSettingsTests(unittest.TestCase):
             self.assertEqual(public["activePort"], 8765)
             self.assertEqual(public["urls"], ["http://localhost:8765"])
             self.assertTrue(public["authEnabled"])
+            self.assertEqual(public["disabledFolders"], [])
             self.assertNotIn("token", json.dumps(public))
             self.assertNotIn("auth", public)
         finally:

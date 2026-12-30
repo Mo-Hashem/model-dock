@@ -10,6 +10,12 @@ launchers/logs/
 __pycache__/
 *.py[cod]
 .venv/
+.build-venv/
+
+# Packaging output
+build/
+dist/
+.pyinstaller-build/
 
 # Editor / OS noise
 .vscode/

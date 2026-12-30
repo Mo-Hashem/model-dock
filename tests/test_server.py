@@ -274,6 +274,28 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(data["error"], "bad_request")
 
+    def test_settings_disabled_folders_filters_catalog(self):
+        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": ["sub"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["changed"], ["disabledFolders"])
+        self.assertEqual(data["settings"]["disabledFolders"], ["sub"])
+        _s, _h, state = self.json("GET", "/api/state")
+        self.assertEqual(state["catalog"]["scriptCount"], 1)
+        self.assertEqual([f["path"] for f in state["catalog"]["folders"]], [""])
+        all_paths = {f["path"]: f["disabled"] for f in state["catalog"]["allFolders"]}
+        self.assertTrue(all_paths["sub"])
+        on_disk = json.loads((self.tmp / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["disabledFolders"], ["sub"])
+
+        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": ["../nope"]})
+        self.assertEqual(status, 400)
+        self.assertEqual(data["field"], "disabledFolders")
+
+        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": []})
+        self.assertEqual(status, 200)
+        _s, _h, state = self.json("GET", "/api/state")
+        self.assertEqual(state["catalog"]["scriptCount"], 2)
+
     def test_settings_port_change_requires_restart(self):
         new_port = free_port()
         status, _h, data = self.json("PUT", "/api/settings", {"port": new_port})
@@ -359,12 +381,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(data["error"], "not_running")
 
     def test_logs_incremental_and_download(self):
+        (self.root / "child_alpha.py").write_text(
+            "import time\n"
+            "print('\\x1b[32malpha starting\\x1b[0m', flush=True)\n"
+            "time.sleep(0.2)\n"
+            "print('alpha ready', flush=True)\n"
+            "time.sleep(120)\n",
+            encoding="utf-8",
+        )
         sid = self.script_id("run_alpha.bat")
         status, _h, data = self.json("POST", f"/api/scripts/{sid}/start", {})
         self.assertEqual(status, 200)
         first = self.wait_log(sid, "alpha ready")
         lines = first["log"]["lines"]
-        self.assertIn("alpha starting", lines[0])
+        self.assertIn("\x1b[32malpha starting\x1b[0m", lines[0])
         next_seq = first["log"]["nextSeq"]
 
         status, _h, data = self.json("GET", f"/api/scripts/{sid}/logs?after={next_seq}")
@@ -386,6 +416,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn("Model Dock console", text)
         self.assertIn("run_alpha.bat", text)
         self.assertIn("alpha ready", text)
+        self.assertNotIn("\x1b[32m", text)
 
         self.json("POST", f"/api/scripts/{sid}/stop", {})
 

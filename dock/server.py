@@ -28,7 +28,15 @@ from .procs import ProcessError, ProcessManager
 from .scanner import CatalogManager, find_script
 
 APP_VERSION = "1.0"
-WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+def _default_web_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "dock" / "web"
+    return Path(__file__).resolve().parent / "web"
+
+
+WEB_DIR = _default_web_dir()
 MAX_BODY_BYTES = 32 * 1024
 
 SECURITY_HEADERS = {
@@ -128,7 +136,11 @@ class DockApp:
         self.config_path = cfg["_path"]
         self.logs_dir = Path(self.config_path).parent / "logs"
         self.catalog_mgr = CatalogManager(
-            cfg["root"], cfg["scanDepth"], cfg["nameContains"], cfg["extension"]
+            cfg["root"],
+            cfg["scanDepth"],
+            cfg["nameContains"],
+            cfg["extension"],
+            cfg.get("disabledFolders", []),
         )
         self.procs = ProcessManager(self.logs_dir)
         self.monitor = SystemMonitor(self.procs, interval=cfg["monitorIntervalSeconds"])
@@ -201,10 +213,11 @@ class DockApp:
             new_cfg["_created"] = False
             with self._cfg_lock:
                 self.cfg = new_cfg
-            if "root" in changed or "scanDepth" in changed:
+            if "root" in changed or "scanDepth" in changed or "disabledFolders" in changed:
                 self.catalog_mgr.configure(
                     root=new_cfg["root"] if "root" in changed else None,
                     scan_depth=new_cfg["scanDepth"] if "scanDepth" in changed else None,
+                    disabled_folders=new_cfg["disabledFolders"] if "disabledFolders" in changed else None,
                 )
                 self.catalog_mgr.get(force=True)
             return {

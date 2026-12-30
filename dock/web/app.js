@@ -6,6 +6,7 @@
 (() => {
   const AUTH_KEY = 'modelDock.token';
   const OPEN_KEY = 'modelDock.openFolders';
+  const CONSOLE_EXPANDED_KEY = 'modelDock.consoleExpanded';
   const POLL_MS = 1000;
   const LOG_POLL_MS = 500;
   const MAX_DOM_LOG_LINES = 2500;
@@ -44,6 +45,7 @@
     consoleDrawer: $('consoleDrawer'),
     consoleTitle: $('consoleTitle'),
     consoleMeta: $('consoleMeta'),
+    consoleExpandBtn: $('consoleExpandBtn'),
     consoleCloseBtn: $('consoleCloseBtn'),
     autoScrollChk: $('autoScrollChk'),
     wrapChk: $('wrapChk'),
@@ -78,6 +80,8 @@
     rescan: '<path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 4v7h-7"/>',
     settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',
+    collapse: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>',
     warning: '<path d="M12 4.2 2.9 19.2h18.2Z"/><path d="M12 9.5v4.3"/><circle cx="12" cy="16.4" r=".9" fill="currentColor" stroke="none"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.7" r="1" fill="currentColor" stroke="none"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -578,7 +582,7 @@
 
   const history = { cpu: [], ram: [], gpu: Object.create(null) };
   let lastSystemTs = -1;
-  const sysRefs = { sig: '', cpu: null, ram: null, gpus: new Map(), na: null };
+  const sysRefs = { sig: '', host: null, gpus: new Map(), na: null };
 
   function pushSample(arr, value) {
     if (!isNum(value)) return;
@@ -604,7 +608,7 @@
     }
   }
 
-  function drawSparkline(canvas, values, color) {
+  function drawSparkline(canvas, values, color, secondaryValues = null, secondaryColor = null) {
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cssW = canvas.clientWidth || 120;
@@ -622,6 +626,7 @@
     const pad = 3;
     const h = cssH - pad * 2;
     const yFor = (v) => pad + h * (1 - clamp(v, 0, 100) / 100);
+    const slot = cssW / (HISTORY_LEN - 1);
 
     // faint 50% guide
     ctx.strokeStyle = 'rgba(146, 179, 204, 0.14)';
@@ -631,38 +636,45 @@
     ctx.lineTo(cssW, Math.round(yFor(50)) + 0.5);
     ctx.stroke();
 
-    const vals = values.slice(-HISTORY_LEN);
-    if (!vals.length) return;
-    const slot = cssW / (HISTORY_LEN - 1);
-    const startX = cssW - (vals.length - 1) * slot;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
-    if (vals.length === 1) {
-      ctx.fillStyle = color;
+    const drawSeries = (rawVals, lineColor, fillAlpha, lineWidth) => {
+      const vals = (rawVals || []).slice(-HISTORY_LEN);
+      if (!vals.length) return;
+      const startX = cssW - (vals.length - 1) * slot;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = lineWidth;
+      if (vals.length === 1) {
+        ctx.fillStyle = lineColor;
+        ctx.beginPath();
+        ctx.arc(cssW - 1.5, yFor(vals[0]), 1.6, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
       ctx.beginPath();
-      ctx.arc(cssW - 1.5, yFor(vals[0]), 1.6, 0, Math.PI * 2);
-      ctx.fill();
-      return;
+      vals.forEach((v, i) => {
+        const x = startX + i * slot;
+        const y = yFor(v);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      if (fillAlpha > 0) {
+        ctx.lineTo(cssW, cssH);
+        ctx.lineTo(startX, cssH);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, pad, 0, cssH);
+        grad.addColorStop(0, hexToRgba(lineColor, fillAlpha));
+        grad.addColorStop(1, hexToRgba(lineColor, 0));
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+    };
+
+    if (secondaryValues && secondaryColor) {
+      drawSeries(secondaryValues, secondaryColor, 0, 1.25);
     }
-    ctx.beginPath();
-    vals.forEach((v, i) => {
-      const x = startX + i * slot;
-      const y = yFor(v);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    // soft fill under the line
-    ctx.lineTo(cssW, cssH);
-    ctx.lineTo(startX, cssH);
-    ctx.closePath();
-    const grad = ctx.createLinearGradient(0, pad, 0, cssH);
-    grad.addColorStop(0, hexToRgba(color, 0.22));
-    grad.addColorStop(1, hexToRgba(color, 0));
-    ctx.fillStyle = grad;
-    ctx.fill();
+    drawSeries(values, color, 0.22, 1.5);
   }
 
   function hexToRgba(hex, alpha) {
@@ -673,16 +685,12 @@
   }
 
   const CARD_SKELETONS = {
-    cpu:
-      '<div class="metric-head"><div class="metric-title"><span class="metric-label">CPU</span>' +
-      '<span class="metric-name">System load</span></div><span class="metric-value">—</span></div>' +
+    host:
+      '<div class="metric-head"><div class="metric-title"><span class="metric-label">Host</span>' +
+      '<span class="metric-name">CPU &amp; Memory</span></div><span class="metric-value">—</span></div>' +
       '<progress class="meter meter-cpu" max="100" value="0"></progress>' +
-      '<div class="metric-foot"><span class="metric-sub">All cores</span>' +
-      '<canvas class="sparkline" aria-hidden="true"></canvas></div>',
-    ram:
-      '<div class="metric-head"><div class="metric-title"><span class="metric-label">Memory</span>' +
-      '<span class="metric-name">Physical RAM</span></div><span class="metric-value">—</span></div>' +
-      '<progress class="meter meter-ram" max="100" value="0"></progress>' +
+      '<div class="metric-sub-row"><span class="metric-sub-label">RAM</span>' +
+      '<progress class="meter meter-ram" max="100" value="0"></progress><span class="metric-sub-pct">—</span></div>' +
       '<div class="metric-foot"><span class="metric-sub">—</span>' +
       '<canvas class="sparkline" aria-hidden="true"></canvas></div>',
     gpu:
@@ -704,26 +712,17 @@
     sysRefs.gpus = new Map();
     sysRefs.na = null;
 
-    const cpuCard = document.createElement('div');
-    cpuCard.className = 'metric-card';
-    cpuCard.innerHTML = CARD_SKELETONS.cpu;
-    dom.systemGrid.appendChild(cpuCard);
-    sysRefs.cpu = {
-      value: cpuCard.querySelector('.metric-value'),
-      meter: cpuCard.querySelector('progress'),
-      sub: cpuCard.querySelector('.metric-sub'),
-      canvas: cpuCard.querySelector('.sparkline'),
-    };
-
-    const ramCard = document.createElement('div');
-    ramCard.className = 'metric-card';
-    ramCard.innerHTML = CARD_SKELETONS.ram;
-    dom.systemGrid.appendChild(ramCard);
-    sysRefs.ram = {
-      value: ramCard.querySelector('.metric-value'),
-      meter: ramCard.querySelector('progress'),
-      sub: ramCard.querySelector('.metric-sub'),
-      canvas: ramCard.querySelector('.sparkline'),
+    const hostCard = document.createElement('div');
+    hostCard.className = 'metric-card host-card';
+    hostCard.innerHTML = CARD_SKELETONS.host;
+    dom.systemGrid.appendChild(hostCard);
+    sysRefs.host = {
+      cpuValue: hostCard.querySelector('.metric-head .metric-value'),
+      cpuMeter: hostCard.querySelector('.meter-cpu'),
+      ramMeter: hostCard.querySelector('.meter-ram'),
+      ramPct: hostCard.querySelector('.metric-sub-pct'),
+      sub: hostCard.querySelector('.metric-foot .metric-sub'),
+      canvas: hostCard.querySelector('.sparkline'),
     };
 
     for (const gpu of gpus) {
@@ -768,22 +767,20 @@
     if (systemSig(gpus) !== sysRefs.sig) rebuildSystemGrid(gpus);
 
     const cpuPct = isNum(system.cpuPct) ? system.cpuPct : null;
-    if (sysRefs.cpu) {
-      sysRefs.cpu.value.textContent = formatPct(cpuPct);
-      sysRefs.cpu.meter.value = cpuPct === null ? 0 : clamp(cpuPct, 0, 100);
-      sysRefs.cpu.sub.textContent = cpuPct === null ? 'Waiting for samples…' : 'All cores';
-      drawSparkline(sysRefs.cpu.canvas, history.cpu, '#5eead4');
-    }
-
     const ramPct = isNum(system.ramPct) ? system.ramPct : null;
-    if (sysRefs.ram) {
-      sysRefs.ram.value.textContent = formatPct(ramPct);
-      sysRefs.ram.meter.value = ramPct === null ? 0 : clamp(ramPct, 0, 100);
-      sysRefs.ram.sub.textContent =
+    if (sysRefs.host) {
+      sysRefs.host.cpuValue.textContent = formatPct(cpuPct);
+      sysRefs.host.cpuMeter.value = cpuPct === null ? 0 : clamp(cpuPct, 0, 100);
+      sysRefs.host.ramMeter.value = ramPct === null ? 0 : clamp(ramPct, 0, 100);
+      sysRefs.host.ramPct.textContent = formatPct(ramPct);
+      sysRefs.host.sub.textContent =
         isNum(system.ramUsedBytes) && isNum(system.ramTotalBytes)
-          ? `${formatBytes(system.ramUsedBytes)} of ${formatBytes(system.ramTotalBytes)}`
-          : 'Waiting for samples…';
-      drawSparkline(sysRefs.ram.canvas, history.ram, '#93c5fd');
+          ? `${formatBytes(system.ramUsedBytes)} / ${formatBytes(system.ramTotalBytes)} RAM`
+          : cpuPct === null
+            ? 'Waiting for samples…'
+            : 'All cores';
+      sysRefs.host.sub.title = sysRefs.host.sub.textContent;
+      drawSparkline(sysRefs.host.canvas, history.cpu, '#5eead4', history.ram, '#93c5fd');
     }
 
     for (const gpu of gpus) {
@@ -1392,10 +1389,13 @@
     }
     updateCatalogDynamic();
 
+    const allFolders = Array.isArray(catalog.allFolders) ? catalog.allFolders : [];
+    const hiddenCount = allFolders.filter((f) => f && f.disabled).length;
     if (query) {
       dom.catalogSummary.textContent = `${catalogState.matched} of ${plural(catalogState.total, 'launcher', 'launchers')} match “${queryRaw}”`;
     } else {
-      dom.catalogSummary.textContent = `${plural(catalogState.total, 'launcher', 'launchers')} in ${plural(catalogState.shownFolders, 'folder', 'folders')} · scanning ${plural(Number(settings.scanDepth) || 0, 'level', 'levels')} deep`;
+      const hiddenNote = hiddenCount > 0 ? ` · ${plural(hiddenCount, 'folder', 'folders')} hidden` : '';
+      dom.catalogSummary.textContent = `${plural(catalogState.total, 'launcher', 'launchers')} in ${plural(catalogState.shownFolders, 'folder', 'folders')} · scanning ${plural(Number(settings.scanDepth) || 0, 'level', 'levels')} deep${hiddenNote}`;
     }
     dom.catalogSummary.title = `Filenames containing “${settings.nameContains || 'run'}” and ending in ${settings.extension || '.bat'}`;
   }
@@ -1648,7 +1648,133 @@
     const inline = document.createElement('div');
     inline.className = 'field-inline';
     inline.append(depthField.wrap, vramField.wrap);
-    body.append(rootField.wrap, inline, portField.wrap);
+
+    // Visible folders checklist (lets the user hide noisy folders & subtrees).
+    const catalog = state.catalog || {};
+    const discovered = Array.isArray(catalog.allFolders) ? catalog.allFolders : [];
+    const savedDisabled = Array.isArray(s.disabledFolders) ? s.disabledFolders : [];
+    const disabledMap = new Map(); // lower -> canonical path
+    for (const p of savedDisabled) {
+      if (typeof p === 'string' && p.trim()) {
+        const clean = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (clean) disabledMap.set(clean.toLowerCase(), clean);
+      }
+    }
+
+    const folderItems = [];
+    const seenPaths = new Set();
+    for (const f of discovered) {
+      if (!f || !f.path) continue; // Root is always visible when it contains scripts.
+      const key = f.path.toLowerCase();
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      folderItems.push({ path: f.path, key, scriptCount: Number(f.scriptCount) || 0, missing: false });
+    }
+    for (const [key, cleanPath] of disabledMap) {
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      folderItems.push({ path: cleanPath, key, scriptCount: 0, missing: true });
+    }
+    folderItems.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+
+    const isHiddenByParent = (key) => {
+      for (const dk of disabledMap.keys()) {
+        if (dk !== key && key.startsWith(`${dk}/`)) return true;
+      }
+      return false;
+    };
+
+    const folderSection = document.createElement('div');
+    folderSection.className = 'field';
+    const folderHead = document.createElement('div');
+    folderHead.className = 'folder-picker-head';
+    const folderLabel = document.createElement('span');
+    folderLabel.className = 'field-label';
+    folderLabel.textContent = 'Visible folders';
+    const folderTools = document.createElement('div');
+    folderTools.className = 'folder-picker-tools';
+    const showAllBtn = document.createElement('button');
+    showAllBtn.type = 'button';
+    showAllBtn.className = 'link-btn';
+    showAllBtn.textContent = 'Show all';
+    const hideAllBtn = document.createElement('button');
+    hideAllBtn.type = 'button';
+    hideAllBtn.className = 'link-btn';
+    hideAllBtn.textContent = 'Hide all';
+    folderTools.append(showAllBtn, hideAllBtn);
+    folderHead.append(folderLabel, folderTools);
+
+    const folderList = document.createElement('div');
+    folderList.className = 'folder-picker-list';
+    const folderRows = [];
+
+    const syncFolderRows = () => {
+      for (const row of folderRows) {
+        const parentHidden = isHiddenByParent(row.item.key);
+        const explicitlyOff = disabledMap.has(row.item.key);
+        row.input.checked = !explicitlyOff && !parentHidden;
+        row.input.disabled = parentHidden;
+        row.el.classList.toggle('is-disabled', explicitlyOff || parentHidden);
+        row.el.classList.toggle('is-parent-hidden', parentHidden);
+        if (row.item.missing) {
+          row.badge.textContent = explicitlyOff ? 'missing · hidden' : 'will remove';
+        } else if (parentHidden) {
+          row.badge.textContent = 'hidden by parent';
+        } else {
+          row.badge.textContent = plural(row.item.scriptCount, 'script', 'scripts');
+        }
+      }
+    };
+
+    if (!folderItems.length) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-picker-empty';
+      empty.textContent = 'No subfolders with matching launchers found under this root.';
+      folderList.appendChild(empty);
+      showAllBtn.disabled = true;
+      hideAllBtn.disabled = true;
+    } else {
+      for (const item of folderItems) {
+        const label = document.createElement('label');
+        label.className = 'folder-picker-row';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        const pathSpan = document.createElement('span');
+        pathSpan.className = 'folder-picker-path';
+        pathSpan.textContent = item.path;
+        pathSpan.title = item.path;
+        const badge = document.createElement('span');
+        badge.className = 'folder-picker-badge';
+        input.addEventListener('change', () => {
+          if (input.checked) disabledMap.delete(item.key);
+          else disabledMap.set(item.key, item.path);
+          syncFolderRows();
+        });
+        label.append(input, pathSpan, badge);
+        folderList.appendChild(label);
+        folderRows.push({ item, el: label, input, badge });
+      }
+      showAllBtn.addEventListener('click', () => {
+        disabledMap.clear();
+        syncFolderRows();
+      });
+      hideAllBtn.addEventListener('click', () => {
+        disabledMap.clear();
+        const ordered = folderItems.filter((it) => !it.missing).sort((a, b) => a.path.length - b.path.length);
+        for (const it of ordered) {
+          if (!isHiddenByParent(it.key)) disabledMap.set(it.key, it.path);
+        }
+        syncFolderRows();
+      });
+      syncFolderRows();
+    }
+
+    const folderHint = document.createElement('div');
+    folderHint.className = 'field-hint';
+    folderHint.textContent = 'Uncheck a folder to hide it (and its subfolders) from the main list. Root scripts stay visible.';
+    folderSection.append(folderHead, folderList, folderHint);
+
+    body.append(rootField.wrap, inline, portField.wrap, folderSection);
 
     const info = document.createElement('div');
     info.className = 'settings-info';
@@ -1665,7 +1791,7 @@
       tone: 'default',
       icon: 'settings',
       title: 'Settings',
-      message: 'Scanner, port and launch safety options.',
+      message: 'Scanner, visible folders, port and launch safety options.',
       body,
       confirmLabel: 'Save settings',
       cancelLabel: 'Cancel',
@@ -1677,6 +1803,7 @@
           scanDepth: readIntField(depthField.input, 'Folder depth', 0, 10),
           vramWarnPercent: readIntField(vramField.input, 'VRAM warning', 0, 100),
           port: readIntField(portField.input, 'Web port', 1, 65535),
+          disabledFolders: Array.from(disabledMap.values()),
         };
         if (!payload.root) {
           rootField.input.classList.add('invalid');
@@ -1948,15 +2075,217 @@
   }
 
   // -------------------------------------------------------------------------
+  // Console ANSI + semantic line color rendering (strict CSP: classes only)
+
+  const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
+  const ANSI_ANY_RE = /\x1b\[[0-9;]*m/g;
+
+  const ANSI16_PALETTE = [
+    [30, 15, 23, 42],
+    [31, 248, 113, 113],
+    [32, 74, 222, 128],
+    [33, 251, 191, 36],
+    [34, 96, 165, 250],
+    [35, 192, 132, 252],
+    [36, 45, 212, 191],
+    [37, 203, 213, 225],
+    [90, 100, 116, 139],
+    [91, 252, 165, 165],
+    [92, 134, 239, 172],
+    [93, 253, 224, 71],
+    [94, 147, 197, 253],
+    [95, 216, 180, 254],
+    [96, 103, 232, 249],
+    [97, 248, 250, 252],
+  ];
+
+  function xterm256ToRgb(index) {
+    const n = clamp(Math.floor(Number(index) || 0), 0, 255);
+    if (n < 16) {
+      const entry = ANSI16_PALETTE[n];
+      return [entry[1], entry[2], entry[3]];
+    }
+    if (n >= 232) {
+      const gray = 8 + (n - 232) * 10;
+      return [gray, gray, gray];
+    }
+    const c = n - 16;
+    const levels = [0, 95, 135, 175, 215, 255];
+    return [levels[Math.floor(c / 36) % 6], levels[Math.floor(c / 6) % 6], levels[c % 6]];
+  }
+
+  function nearestAnsi16Code(r, g, b, isBg) {
+    let bestCode = isBg ? 40 : 37;
+    let bestDist = Infinity;
+    for (const [fgCode, pr, pg, pb] of ANSI16_PALETTE) {
+      const dr = r - pr;
+      const dg = g - pg;
+      const db = b - pb;
+      const dist = dr * dr + dg * dg + db * db;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestCode = isBg ? fgCode + 10 : fgCode;
+      }
+    }
+    return bestCode;
+  }
+
+  function defaultAnsiState() {
+    return { fg: null, bg: null, bold: false, dim: false, italic: false, underline: false, inverse: false };
+  }
+
+  function isDefaultAnsiState(st) {
+    return !st || (st.fg === null && st.bg === null && !st.bold && !st.dim && !st.italic && !st.underline && !st.inverse);
+  }
+
+  function applySgrParams(st, rawParams) {
+    const parts = rawParams === '' ? [0] : rawParams.split(';').map((p) => (p === '' ? 0 : parseInt(p, 10)));
+    for (let i = 0; i < parts.length; i++) {
+      const code = parts[i];
+      if (!Number.isFinite(code) || code === 0) {
+        st.fg = null;
+        st.bg = null;
+        st.bold = false;
+        st.dim = false;
+        st.italic = false;
+        st.underline = false;
+        st.inverse = false;
+      } else if (code === 1) st.bold = true;
+      else if (code === 2) st.dim = true;
+      else if (code === 3) st.italic = true;
+      else if (code === 4) st.underline = true;
+      else if (code === 7) st.inverse = true;
+      else if (code === 22) {
+        st.bold = false;
+        st.dim = false;
+      } else if (code === 23) st.italic = false;
+      else if (code === 24) st.underline = false;
+      else if (code === 27) st.inverse = false;
+      else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) st.fg = code;
+      else if (code === 39) st.fg = null;
+      else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) st.bg = code;
+      else if (code === 49) st.bg = null;
+      else if ((code === 38 || code === 48) && i + 1 < parts.length) {
+        const isBg = code === 48;
+        const mode = parts[i + 1];
+        if (mode === 5 && i + 2 < parts.length) {
+          const [r, g, b] = xterm256ToRgb(parts[i + 2]);
+          if (isBg) st.bg = nearestAnsi16Code(r, g, b, true);
+          else st.fg = nearestAnsi16Code(r, g, b, false);
+          i += 2;
+        } else if (mode === 2 && i + 4 < parts.length) {
+          const r = clamp(Number(parts[i + 2]) || 0, 0, 255);
+          const g = clamp(Number(parts[i + 3]) || 0, 0, 255);
+          const b = clamp(Number(parts[i + 4]) || 0, 0, 255);
+          if (isBg) st.bg = nearestAnsi16Code(r, g, b, true);
+          else st.fg = nearestAnsi16Code(r, g, b, false);
+          i += 4;
+        }
+      }
+    }
+  }
+
+  function ansiClasses(st) {
+    const cls = [];
+    let fg = st.fg;
+    let bg = st.bg;
+    if (st.inverse) {
+      if (fg === null && bg === null) cls.push('ansi-inverse');
+      else {
+        const nextFg = bg !== null ? bg - 10 : 30;
+        const nextBg = fg !== null ? fg + 10 : 47;
+        fg = nextFg;
+        bg = nextBg;
+      }
+    }
+    if (fg !== null) cls.push(`ansi-fg-${fg}`);
+    if (bg !== null) cls.push(`ansi-bg-${bg}`);
+    if (st.bold) cls.push('ansi-bold');
+    if (st.dim) cls.push('ansi-dim');
+    if (st.italic) cls.push('ansi-italic');
+    if (st.underline) cls.push('ansi-underline');
+    return cls;
+  }
+
+  function stripAnsi(text) {
+    return String(text || '').replace(ANSI_ANY_RE, '');
+  }
+
+  function classifyPlainLogLine(text) {
+    if (!text) return '';
+    if (/^#\s*Model Dock console\b/i.test(text) || /^[A-Za-z]:\\[^>]*>/.test(text)) return 'log-dim';
+    if (/\b(error|failed|fatal|oom|out of memory|exception|traceback|panic|refused)\b/i.test(text) || /^\[server\]\s+error\b/i.test(text)) {
+      return 'log-error';
+    }
+    if (/\b(warning|warn)\b/i.test(text)) return 'log-warn';
+    if (/^\[server\]\s+(ready|loaded)\b/i.test(text) || /^\[server\]\s+s\d+\s+done\b/i.test(text) || /\bweights\s+ready\b/i.test(text)) {
+      return 'log-ready';
+    }
+    if (/^\[server\]\s+live\s*\|/i.test(text) || /loading(?:\s+model)?\s+weights\b/i.test(text)) return 'log-accent';
+    if (/^\[server\]\s+(network|legend|slots|weights|placed|planning|engine log)\b/i.test(text) || /\bINFO\b/.test(text)) {
+      return 'log-info';
+    }
+    return '';
+  }
+
+  function buildLogLineElement(rawLine, ansiState) {
+    const div = document.createElement('div');
+    div.className = 'log-line';
+    const hasAnsi = rawLine.indexOf('\x1b[') !== -1;
+
+    if (!hasAnsi && isDefaultAnsiState(ansiState)) {
+      const semantic = classifyPlainLogLine(rawLine);
+      if (semantic) div.classList.add(semantic);
+      div.textContent = rawLine;
+      return div;
+    }
+
+    ANSI_SGR_RE.lastIndex = 0;
+    let lastIndex = 0;
+    let match;
+    while ((match = ANSI_SGR_RE.exec(rawLine)) !== null) {
+      if (match.index > lastIndex) {
+        const chunk = rawLine.slice(lastIndex, match.index);
+        const classes = ansiClasses(ansiState);
+        if (classes.length) {
+          const span = document.createElement('span');
+          span.className = classes.join(' ');
+          span.textContent = chunk;
+          div.appendChild(span);
+        } else {
+          div.appendChild(document.createTextNode(chunk));
+        }
+      }
+      applySgrParams(ansiState, match[1]);
+      lastIndex = ANSI_SGR_RE.lastIndex;
+    }
+    if (lastIndex < rawLine.length) {
+      const chunk = rawLine.slice(lastIndex);
+      const classes = ansiClasses(ansiState);
+      if (classes.length) {
+        const span = document.createElement('span');
+        span.className = classes.join(' ');
+        span.textContent = chunk;
+        div.appendChild(span);
+      } else {
+        div.appendChild(document.createTextNode(chunk));
+      }
+    }
+    return div;
+  }
+
+  // -------------------------------------------------------------------------
   // Console drawer
 
   const drawer = {
     open: false,
+    expanded: storageGet(CONSOLE_EXPANDED_KEY) === '1',
     sid: null,
     runId: null,
     run: null,
     after: 0,
     lines: [],
+    ansiState: defaultAnsiState(),
     pollTimer: null,
     seq: 0,
     inFlight: false,
@@ -1965,6 +2294,24 @@
     lastFocus: null,
     refs: null,
   };
+
+  function applyDrawerExpanded() {
+    const on = !!drawer.expanded;
+    dom.consoleDrawer.classList.toggle('expanded', on);
+    if (!dom.consoleExpandBtn) return;
+    dom.consoleExpandBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const label = on ? 'Collapse console' : 'Expand console';
+    dom.consoleExpandBtn.setAttribute('aria-label', label);
+    dom.consoleExpandBtn.title = label;
+    dom.consoleExpandBtn.textContent = '';
+    dom.consoleExpandBtn.appendChild(iconEl(on ? 'collapse' : 'expand', 17));
+  }
+
+  function toggleDrawerExpanded() {
+    drawer.expanded = !drawer.expanded;
+    storageSet(CONSOLE_EXPANDED_KEY, drawer.expanded ? '1' : '0');
+    applyDrawerExpanded();
+  }
 
   function setupDrawerChrome() {
     dom.consoleMeta.textContent = '';
@@ -2009,6 +2356,7 @@
   function resetConsoleLines(emptyText) {
     dom.consoleLines.textContent = '';
     drawer.lines = [];
+    drawer.ansiState = defaultAnsiState();
     dom.consoleEmpty.hidden = false;
     dom.consoleEmpty.textContent = emptyText || 'No output yet.';
     dom.jumpLatestBtn.hidden = true;
@@ -2022,15 +2370,13 @@
       // The server dropped lines this client never read: show the current buffer only.
       dom.consoleLines.textContent = '';
       drawer.lines = [];
+      drawer.ansiState = defaultAnsiState();
     }
     if (lines.length) {
       const frag = document.createDocumentFragment();
-      for (const text of lines) {
-        drawer.lines.push(text);
-        const div = document.createElement('div');
-        div.className = 'log-line';
-        div.textContent = text;
-        frag.appendChild(div);
+      for (const raw of lines) {
+        drawer.lines.push(stripAnsi(raw));
+        frag.appendChild(buildLogLineElement(raw, drawer.ansiState));
       }
       dom.consoleLines.appendChild(frag);
     }
@@ -2204,6 +2550,7 @@
 
     dom.autoScrollChk.checked = true;
     dom.consoleLines.classList.toggle('wrap', dom.wrapChk.checked);
+    applyDrawerExpanded();
     setupDrawerChrome();
     resetConsoleLines('Loading console output…');
     dom.drawerBackdrop.hidden = false;
@@ -2360,6 +2707,7 @@
     dom.modalConfirmBtn.addEventListener('click', confirmModal);
 
     dom.drawerBackdrop.addEventListener('click', () => closeDrawer());
+    if (dom.consoleExpandBtn) dom.consoleExpandBtn.addEventListener('click', toggleDrawerExpanded);
     dom.consoleCloseBtn.addEventListener('click', () => closeDrawer());
     dom.consoleActions.addEventListener('click', onConsoleActionsClick);
     dom.consoleCopyBtn.addEventListener('click', copyConsoleLines);
