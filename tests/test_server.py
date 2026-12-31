@@ -274,27 +274,35 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(data["error"], "bad_request")
 
-    def test_settings_disabled_folders_filters_catalog(self):
-        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": ["sub"]})
+    def test_settings_enabled_folders_whitelist_filters_catalog(self):
+        self.make_launcher("gamma", folder=self.root / "other")
+        status, _h, data = self.json("PUT", "/api/settings", {"enabledFolders": ["sub"]})
         self.assertEqual(status, 200)
-        self.assertEqual(data["changed"], ["disabledFolders"])
-        self.assertEqual(data["settings"]["disabledFolders"], ["sub"])
+        self.assertEqual(data["changed"], ["enabledFolders"])
+        self.assertEqual(data["settings"]["enabledFolders"], ["sub"])
+        _s, _h, state = self.json("GET", "/api/state")
+        self.assertEqual(state["catalog"]["scriptCount"], 2)
+        self.assertEqual([f["path"] for f in state["catalog"]["folders"]], ["", "sub"])
+        all_paths = {f["path"]: f["enabled"] for f in state["catalog"]["allFolders"]}
+        self.assertTrue(all_paths["sub"])
+        self.assertFalse(all_paths["other"])
+        on_disk = json.loads((self.tmp / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["enabledFolders"], ["sub"])
+
+        status, _h, data = self.json("PUT", "/api/settings", {"enabledFolders": []})
+        self.assertEqual(status, 200)
         _s, _h, state = self.json("GET", "/api/state")
         self.assertEqual(state["catalog"]["scriptCount"], 1)
         self.assertEqual([f["path"] for f in state["catalog"]["folders"]], [""])
-        all_paths = {f["path"]: f["disabled"] for f in state["catalog"]["allFolders"]}
-        self.assertTrue(all_paths["sub"])
-        on_disk = json.loads((self.tmp / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(on_disk["disabledFolders"], ["sub"])
 
-        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": ["../nope"]})
+        status, _h, data = self.json("PUT", "/api/settings", {"enabledFolders": ["../nope"]})
         self.assertEqual(status, 400)
-        self.assertEqual(data["field"], "disabledFolders")
+        self.assertEqual(data["field"], "enabledFolders")
 
-        status, _h, data = self.json("PUT", "/api/settings", {"disabledFolders": []})
+        status, _h, data = self.json("PUT", "/api/settings", {"enabledFolders": None})
         self.assertEqual(status, 200)
         _s, _h, state = self.json("GET", "/api/state")
-        self.assertEqual(state["catalog"]["scriptCount"], 2)
+        self.assertEqual(state["catalog"]["scriptCount"], 3)
 
     def test_settings_port_change_requires_restart(self):
         new_port = free_port()
@@ -419,6 +427,40 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("\x1b[32m", text)
 
         self.json("POST", f"/api/scripts/{sid}/stop", {})
+
+    # -- script source preview ---------------------------------------------
+
+    def test_script_source_preview_auth_and_truncation(self):
+        sid = self.script_id("run_alpha.bat")
+        status, _h, data = self.json("GET", f"/api/scripts/{sid}/source", auth=False)
+        self.assertEqual(status, 401)
+
+        status, _h, data = self.json("GET", f"/api/scripts/{sid}/source")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["script"]["filename"], "run_alpha.bat")
+        self.assertIn("child_alpha.py", data["content"])
+        self.assertFalse(data["truncated"])
+        self.assertGreaterEqual(data["lineCount"], 2)
+        self.assertGreater(data["sizeBytes"], 0)
+
+        status, _h, head_body = self.req("HEAD", f"/api/scripts/{sid}/source")
+        self.assertEqual(status, 200)
+        self.assertEqual(head_body, b"")
+
+        status, _h, _d = self.json("POST", f"/api/scripts/{sid}/source", {})
+        self.assertEqual(status, 405)
+
+        status, _h, data = self.json("GET", "/api/scripts/0000000000000000/source")
+        self.assertEqual(status, 404)
+
+        big_bat = self.root / "run_big.bat"
+        big_bat.write_text("@echo off\r\n" + ("rem " + "x" * 120 + "\r\n") * 2500, encoding="utf-8")
+        self.json("POST", "/api/rescan", {})
+        big_sid = self.script_id("run_big.bat")
+        status, _h, data = self.json("GET", f"/api/scripts/{big_sid}/source")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["truncated"])
+        self.assertLessEqual(len(data["content"].encode("utf-8")), 256 * 1024 + 4)
 
     # -- routing and bad requests -----------------------------------------
 

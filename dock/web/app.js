@@ -92,6 +92,7 @@
     chevron: '<path d="m9 6 6 6-6 6"/>',
     folder: '<path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.2h7a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>',
     console: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5H17"/>',
+    eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5-9.5-6.5-9.5-6.5Z"/><circle cx="12" cy="12" r="2.8"/>',
     gpu: '<rect x="3" y="6.5" width="18" height="11" rx="2.5"/><circle cx="9.5" cy="12" r="2.4"/><path d="M14.5 10h3M14.5 14h3"/>',
   };
 
@@ -987,6 +988,7 @@
     '<div class="run-telemetry"><span class="run-stats"></span><span class="run-uptime"></span></div>' +
     '<div class="run-actions">' +
     `<button type="button" class="btn btn-small btn-ghost" data-action="console">${iconMarkup('console', 14)}<span>Console</span></button>` +
+    `<button type="button" class="btn btn-small btn-ghost" data-action="peek" title="Peek inside script">${iconMarkup('eye', 14)}<span>Peek</span></button>` +
     `<button type="button" class="btn btn-small btn-ghost" data-action="restart">${iconMarkup('restart', 14)}<span>Restart</span></button>` +
     '<span class="spacer"></span>' +
     `<button type="button" class="btn btn-small btn-danger-ghost" data-action="stop">${iconMarkup('stop', 12)}<span>Stop</span></button>` +
@@ -1011,6 +1013,7 @@
         stats: el.querySelector('.run-stats'),
         uptime: el.querySelector('.run-uptime'),
         consoleBtn: el.querySelector('[data-action="console"]'),
+        peekBtn: el.querySelector('[data-action="peek"]'),
         restartBtn: el.querySelector('[data-action="restart"]'),
         stopBtn: el.querySelector('[data-action="stop"]'),
       },
@@ -1050,6 +1053,11 @@
     refs.restartBtn.disabled = stopping || bStop || bRestart || bStart;
     refs.restartBtn.classList.toggle('is-busy', bRestart);
     refs.consoleBtn.disabled = false;
+    if (refs.peekBtn) {
+      const inCatalog = !!findScriptInCatalog(run.scriptId);
+      refs.peekBtn.hidden = !inCatalog;
+      refs.peekBtn.title = `Peek inside ${run.filename || 'script'}`;
+    }
   }
 
   function renderRunning() {
@@ -1109,6 +1117,7 @@
     `<button type="button" class="btn btn-small btn-ghost" data-action="restart">${iconMarkup('restart', 14)}<span>Restart</span></button>` +
     `<a class="btn btn-small btn-ghost" data-action="open" target="_blank" rel="noopener noreferrer">${iconMarkup('open', 13)}<span>Open</span></a>` +
     `<button type="button" class="btn btn-small btn-ghost" data-action="console">${iconMarkup('terminal', 14)}<span>Console</span></button>` +
+    `<button type="button" class="btn btn-small btn-ghost" data-action="peek" title="Peek inside script">${iconMarkup('eye', 14)}<span>Peek</span></button>` +
     '</div>';
 
   const catalogState = {
@@ -1430,6 +1439,7 @@
     if (!wasOpen) {
       modal.lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
+    dom.modalDialog.classList.toggle('modal-wide', !!opts.wide);
     dom.modalRoot.dataset.tone = opts.tone || 'default';
     dom.modalIcon.textContent = '';
     dom.modalIcon.appendChild(iconEl(opts.icon || 'info', 22));
@@ -1482,6 +1492,7 @@
     modal.opts = null;
     dom.modalRoot.hidden = true;
     dom.modalRoot.dataset.tone = '';
+    dom.modalDialog.classList.remove('modal-wide');
     dom.modalBody.textContent = '';
     dom.modalConfirmBtn.classList.remove('is-busy');
     dom.modalConfirmBtn.disabled = false;
@@ -1649,15 +1660,20 @@
     inline.className = 'field-inline';
     inline.append(depthField.wrap, vramField.wrap);
 
-    // Visible folders checklist (lets the user hide noisy folders & subtrees).
+    // Visible folders whitelist (only checked folders & their subfolders show up).
     const catalog = state.catalog || {};
     const discovered = Array.isArray(catalog.allFolders) ? catalog.allFolders : [];
-    const savedDisabled = Array.isArray(s.disabledFolders) ? s.disabledFolders : [];
-    const disabledMap = new Map(); // lower -> canonical path
-    for (const p of savedDisabled) {
-      if (typeof p === 'string' && p.trim()) {
-        const clean = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-        if (clean) disabledMap.set(clean.toLowerCase(), clean);
+    const savedEnabled = Array.isArray(s.enabledFolders) ? s.enabledFolders : null;
+    const isUnrestricted = savedEnabled === null;
+    let whitelistEdited = false;
+    const enabledMap = new Map(); // lower -> canonical path
+
+    if (savedEnabled !== null) {
+      for (const p of savedEnabled) {
+        if (typeof p === 'string' && p.trim()) {
+          const clean = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+          if (clean) enabledMap.set(clean.toLowerCase(), clean);
+        }
       }
     }
 
@@ -1670,19 +1686,31 @@
       seenPaths.add(key);
       folderItems.push({ path: f.path, key, scriptCount: Number(f.scriptCount) || 0, missing: false });
     }
-    for (const [key, cleanPath] of disabledMap) {
+    for (const [key, cleanPath] of enabledMap) {
       if (seenPaths.has(key)) continue;
       seenPaths.add(key);
       folderItems.push({ path: cleanPath, key, scriptCount: 0, missing: true });
     }
     folderItems.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
 
-    const isHiddenByParent = (key) => {
-      for (const dk of disabledMap.keys()) {
-        if (dk !== key && key.startsWith(`${dk}/`)) return true;
+    const isEnabledByParent = (key) => {
+      for (const ek of enabledMap.keys()) {
+        if (ek !== key && key.startsWith(`${ek}/`)) return true;
       }
       return false;
     };
+
+    const seedTopLevelAll = () => {
+      enabledMap.clear();
+      const ordered = folderItems.filter((it) => !it.missing).sort((a, b) => a.path.length - b.path.length);
+      for (const it of ordered) {
+        if (!isEnabledByParent(it.key)) enabledMap.set(it.key, it.path);
+      }
+    };
+
+    if (isUnrestricted) {
+      seedTopLevelAll();
+    }
 
     const folderSection = document.createElement('div');
     folderSection.className = 'field';
@@ -1690,17 +1718,17 @@
     folderHead.className = 'folder-picker-head';
     const folderLabel = document.createElement('span');
     folderLabel.className = 'field-label';
-    folderLabel.textContent = 'Visible folders';
+    folderLabel.textContent = 'Visible folders (whitelist)';
     const folderTools = document.createElement('div');
     folderTools.className = 'folder-picker-tools';
     const showAllBtn = document.createElement('button');
     showAllBtn.type = 'button';
     showAllBtn.className = 'link-btn';
-    showAllBtn.textContent = 'Show all';
+    showAllBtn.textContent = 'Allow all';
     const hideAllBtn = document.createElement('button');
     hideAllBtn.type = 'button';
     hideAllBtn.className = 'link-btn';
-    hideAllBtn.textContent = 'Hide all';
+    hideAllBtn.textContent = 'Clear';
     folderTools.append(showAllBtn, hideAllBtn);
     folderHead.append(folderLabel, folderTools);
 
@@ -1710,16 +1738,17 @@
 
     const syncFolderRows = () => {
       for (const row of folderRows) {
-        const parentHidden = isHiddenByParent(row.item.key);
-        const explicitlyOff = disabledMap.has(row.item.key);
-        row.input.checked = !explicitlyOff && !parentHidden;
-        row.input.disabled = parentHidden;
-        row.el.classList.toggle('is-disabled', explicitlyOff || parentHidden);
-        row.el.classList.toggle('is-parent-hidden', parentHidden);
+        const parentOn = isEnabledByParent(row.item.key);
+        const explicitlyOn = enabledMap.has(row.item.key);
+        const effectiveOn = explicitlyOn || parentOn;
+        row.input.checked = effectiveOn;
+        row.input.disabled = parentOn;
+        row.el.classList.toggle('is-disabled', !effectiveOn);
+        row.el.classList.toggle('is-parent-enabled', parentOn);
         if (row.item.missing) {
-          row.badge.textContent = explicitlyOff ? 'missing · hidden' : 'will remove';
-        } else if (parentHidden) {
-          row.badge.textContent = 'hidden by parent';
+          row.badge.textContent = explicitlyOn ? 'missing · allowed' : 'will remove';
+        } else if (parentOn) {
+          row.badge.textContent = 'via parent';
         } else {
           row.badge.textContent = plural(row.item.scriptCount, 'script', 'scripts');
         }
@@ -1746,8 +1775,9 @@
         const badge = document.createElement('span');
         badge.className = 'folder-picker-badge';
         input.addEventListener('change', () => {
-          if (input.checked) disabledMap.delete(item.key);
-          else disabledMap.set(item.key, item.path);
+          whitelistEdited = true;
+          if (input.checked) enabledMap.set(item.key, item.path);
+          else enabledMap.delete(item.key);
           syncFolderRows();
         });
         label.append(input, pathSpan, badge);
@@ -1755,15 +1785,13 @@
         folderRows.push({ item, el: label, input, badge });
       }
       showAllBtn.addEventListener('click', () => {
-        disabledMap.clear();
+        whitelistEdited = true;
+        seedTopLevelAll();
         syncFolderRows();
       });
       hideAllBtn.addEventListener('click', () => {
-        disabledMap.clear();
-        const ordered = folderItems.filter((it) => !it.missing).sort((a, b) => a.path.length - b.path.length);
-        for (const it of ordered) {
-          if (!isHiddenByParent(it.key)) disabledMap.set(it.key, it.path);
-        }
+        whitelistEdited = true;
+        enabledMap.clear();
         syncFolderRows();
       });
       syncFolderRows();
@@ -1771,7 +1799,9 @@
 
     const folderHint = document.createElement('div');
     folderHint.className = 'field-hint';
-    folderHint.textContent = 'Uncheck a folder to hide it (and its subfolders) from the main list. Root scripts stay visible.';
+    folderHint.textContent = isUnrestricted
+      ? 'Currently unrestricted (all folders shown). Change selection and save to enforce a whitelist; new folders will stay hidden unless checked. Root scripts stay visible.'
+      : 'Whitelist active: only checked folders (and their subfolders) appear in the main list. New folders stay hidden until checked here. Root scripts stay visible.';
     folderSection.append(folderHead, folderList, folderHint);
 
     body.append(rootField.wrap, inline, portField.wrap, folderSection);
@@ -1803,7 +1833,7 @@
           scanDepth: readIntField(depthField.input, 'Folder depth', 0, 10),
           vramWarnPercent: readIntField(vramField.input, 'VRAM warning', 0, 100),
           port: readIntField(portField.input, 'Web port', 1, 65535),
-          disabledFolders: Array.from(disabledMap.values()),
+          enabledFolders: isUnrestricted && !whitelistEdited ? null : Array.from(enabledMap.values()),
         };
         if (!payload.root) {
           rootField.input.classList.add('invalid');
@@ -2036,6 +2066,222 @@
       restartScript(sid);
     } else if (action === 'console') {
       openConsole(sid);
+    } else if (action === 'peek') {
+      openScriptPeekModal(sid);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Script peek modal (read-only batch viewer, strict CSP)
+
+  const BAT_TOKEN_RE = /("(?:[^"]|"")*"|%~?[a-zA-Z0-9_.*:=-]+%|%\*|--[a-zA-Z0-9-]+|\^$)/g;
+  const BAT_KEYWORD_RE = /^(\s*)(@?(?:echo|setlocal|endlocal|cd|chdir|set|call|start|if|else|for|in|do|goto|exit|pause|pushd|popd|title|cls|path|where|python|py|cmd))\b/i;
+
+  function appendHighlightedBatText(target, text) {
+    BAT_TOKEN_RE.lastIndex = 0;
+    let lastIndex = 0;
+    let match;
+    while ((match = BAT_TOKEN_RE.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        target.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      const tok = match[0];
+      const span = document.createElement('span');
+      if (tok.startsWith('"')) span.className = 'bat-string';
+      else if (tok.startsWith('--')) span.className = 'bat-flag';
+      else if (tok.startsWith('%')) span.className = 'bat-var';
+      else span.className = 'bat-punct';
+      span.textContent = tok;
+      target.appendChild(span);
+      lastIndex = BAT_TOKEN_RE.lastIndex;
+    }
+    if (lastIndex < text.length) {
+      target.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  function buildBatCodeRow(line, lineNumber) {
+    const row = document.createElement('div');
+    row.className = 'script-code-row';
+    const num = document.createElement('span');
+    num.className = 'script-line-num';
+    num.textContent = String(lineNumber);
+    const code = document.createElement('span');
+    code.className = 'script-line-text';
+
+    if (/^\s*(?:::|@?rem(?:\s|$))/i.test(line)) {
+      const span = document.createElement('span');
+      span.className = 'bat-comment';
+      span.textContent = line;
+      code.appendChild(span);
+    } else {
+      const kwMatch = BAT_KEYWORD_RE.exec(line);
+      if (kwMatch) {
+        if (kwMatch[1]) code.appendChild(document.createTextNode(kwMatch[1]));
+        const kw = document.createElement('span');
+        kw.className = 'bat-keyword';
+        kw.textContent = kwMatch[2];
+        code.appendChild(kw);
+        appendHighlightedBatText(code, line.slice(kwMatch[0].length));
+      } else {
+        appendHighlightedBatText(code, line);
+      }
+    }
+    row.append(num, code);
+    return row;
+  }
+
+  function formatModifiedTime(tsSec) {
+    if (!isNum(tsSec) || tsSec <= 0) return '';
+    try {
+      return new Date(tsSec * 1000).toLocaleString();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function copyPlainText(text, successMessage) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.className = 'offscreen-copy';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch (_) {
+        ok = false;
+      }
+    }
+    if (ok) toast(successMessage, 'success', { timeout: 2500 });
+    else toast('Could not copy automatically. Select the text and copy it instead.', 'error');
+  }
+
+  async function openScriptPeekModal(sid) {
+    if (!sid) return;
+    const catScript = findScriptInCatalog(sid);
+    const title = (catScript && (catScript.name || catScript.filename)) || scriptLabel(sid);
+    const relFallback = (catScript && catScript.relPath) || '';
+
+    const body = document.createElement('div');
+    body.className = 'script-peek-wrap';
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'script-preview-toolbar';
+    const meta = document.createElement('span');
+    meta.className = 'script-preview-meta mono';
+    meta.textContent = relFallback || 'Loading…';
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    const wrapLabel = document.createElement('label');
+    wrapLabel.className = 'check';
+    const wrapChk = document.createElement('input');
+    wrapChk.type = 'checkbox';
+    wrapLabel.append(wrapChk, document.createTextNode('Wrap lines'));
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-small btn-ghost';
+    copyBtn.textContent = 'Copy';
+    copyBtn.disabled = true;
+    toolbar.append(meta, spacer, wrapLabel, copyBtn);
+
+    const truncNote = document.createElement('div');
+    truncNote.className = 'script-preview-note';
+    truncNote.hidden = true;
+
+    const viewer = document.createElement('div');
+    viewer.className = 'script-preview';
+    viewer.tabIndex = 0;
+    const status = document.createElement('div');
+    status.className = 'script-preview-status';
+    status.textContent = 'Loading script…';
+    viewer.appendChild(status);
+
+    wrapChk.addEventListener('change', () => {
+      viewer.classList.toggle('wrap', wrapChk.checked);
+    });
+
+    let loadedText = '';
+    copyBtn.addEventListener('click', () => {
+      if (!loadedText) return;
+      const linesCount = loadedText.split('\n').length;
+      copyPlainText(loadedText, `Copied ${plural(linesCount, 'line', 'lines')}.`);
+    });
+
+    body.append(toolbar, truncNote, viewer);
+
+    openModal({
+      tone: 'default',
+      icon: 'eye',
+      title,
+      message: relFallback ? `Read-only preview of ${relFallback}` : 'Read-only script preview.',
+      body,
+      wide: true,
+      hideCancel: true,
+      confirmLabel: 'Close',
+      confirmClass: 'btn-ghost',
+      initialFocus: 'confirm',
+      onConfirm: async () => {
+        closeModal({ force: true });
+      },
+    });
+    const seq = modal.seq;
+
+    try {
+      const data = await api('GET', `/api/scripts/${encodeURIComponent(sid)}/source`, { timeout: STATE_TIMEOUT_MS });
+      if (modal.seq !== seq || !modal.open) return;
+      loadedText = String(data.content || '');
+      const parts = [];
+      if (isNum(data.lineCount)) parts.push(plural(data.lineCount, 'line', 'lines'));
+      if (isNum(data.sizeBytes)) {
+        parts.push(data.sizeBytes < 1024 ? `${data.sizeBytes} B` : formatBytes(data.sizeBytes));
+      }
+      const mod = formatModifiedTime(data.modifiedAt);
+      if (mod) parts.push(mod);
+      meta.textContent = parts.join(' · ') || data.path || relFallback;
+      meta.title = data.path || relFallback;
+      if (data.path) dom.modalMessage.textContent = data.path;
+
+      if (data.truncated) {
+        truncNote.textContent = 'Preview truncated to the first 256 KB.';
+        truncNote.hidden = false;
+      }
+
+      viewer.textContent = '';
+      if (!loadedText) {
+        const empty = document.createElement('div');
+        empty.className = 'script-preview-status';
+        empty.textContent = 'This script file is empty.';
+        viewer.appendChild(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        const lines = loadedText.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          frag.appendChild(buildBatCodeRow(lines[i], i + 1));
+        }
+        viewer.appendChild(frag);
+        copyBtn.disabled = false;
+      }
+    } catch (err) {
+      if (modal.seq !== seq || !modal.open) return;
+      if (err && err.status === 401) return;
+      viewer.textContent = '';
+      const msg = document.createElement('div');
+      msg.className = 'script-preview-status error';
+      msg.textContent = (err && err.message) || 'Could not load script contents.';
+      viewer.appendChild(msg);
+      showModalError((err && err.message) || 'Could not load script contents.');
     }
   }
 
@@ -2623,32 +2869,7 @@
       toast('There is no console output to copy yet.', 'info');
       return;
     }
-    const text = drawer.lines.join('\n');
-    let ok = false;
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch (_) {
-      ok = false;
-    }
-    if (!ok) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.className = 'offscreen-copy';
-        document.body.appendChild(ta);
-        ta.select();
-        ok = document.execCommand('copy');
-        ta.remove();
-      } catch (_) {
-        ok = false;
-      }
-    }
-    if (ok) toast(`Copied ${plural(drawer.lines.length, 'line', 'lines')}.`, 'success', { timeout: 2500 });
-    else toast('Could not copy automatically. Select the console text and copy it instead.', 'error');
+    await copyPlainText(drawer.lines.join('\n'), `Copied ${plural(drawer.lines.length, 'line', 'lines')}.`);
   }
 
   function downloadConsoleLog() {

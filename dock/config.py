@@ -29,7 +29,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "scanDepth": 3,
     "nameContains": "run",
     "extension": ".bat",
-    "disabledFolders": [],
+    "enabledFolders": None,
     "vramWarnPercent": 85,
     "monitorIntervalSeconds": 2,
     "auth": {"enabled": True, "token": ""},
@@ -114,24 +114,24 @@ def validate_pattern(value: Any, field: str, *, allow_empty: bool = False) -> st
     return value.strip()
 
 
-def validate_disabled_folders(value: Any, field: str = "disabledFolders") -> list[str]:
+def validate_enabled_folders(value: Any, field: str = "enabledFolders") -> list[str] | None:
     if value is None:
-        return []
+        return None
     if not isinstance(value, list):
-        raise ConfigError("disabledFolders must be a list of relative folder paths.", field)
+        raise ConfigError("enabledFolders must be a list of relative folder paths (or null for all).", field)
     result: list[str] = []
     seen: set[str] = set()
     for item in value:
         if not isinstance(item, str):
-            raise ConfigError("Each disabled folder path must be a string.", field)
+            raise ConfigError("Each enabled folder path must be a string.", field)
         raw = item.strip()
         if not raw:
             continue
         if raw.startswith(("/", "\\")) or os.path.isabs(raw) or re.match(r"^[A-Za-z]:", raw):
-            raise ConfigError(f"Disabled folder must be relative to root: {raw}", field)
+            raise ConfigError(f"Enabled folder must be relative to root: {raw}", field)
         parts = [p for p in raw.replace("\\", "/").split("/") if p]
         if not parts or any(p in (".", "..") for p in parts):
-            raise ConfigError(f"Invalid disabled folder path: {raw}", field)
+            raise ConfigError(f"Invalid enabled folder path: {raw}", field)
         norm = "/".join(parts)
         key = norm.casefold()
         if key not in seen:
@@ -162,7 +162,7 @@ def _normalize_loaded(data: dict[str, Any]) -> dict[str, Any]:
     if not ext.startswith("."):
         raise ConfigError("extension must start with a dot, for example .bat.", "extension")
     cfg["extension"] = ext
-    cfg["disabledFolders"] = validate_disabled_folders(cfg.get("disabledFolders", []))
+    cfg["enabledFolders"] = validate_enabled_folders(cfg.get("enabledFolders"))
 
     auth_raw = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
     enabled = auth_raw.get("enabled", True)
@@ -271,7 +271,7 @@ def apply_settings(cfg: dict[str, Any], payload: Any) -> tuple[dict[str, Any], l
     """Validate and apply a Settings update. Returns (new_config, changed_keys)."""
     if not isinstance(payload, dict):
         raise ConfigError("Settings payload must be a JSON object.")
-    allowed = {"root", "scanDepth", "port", "vramWarnPercent", "disabledFolders"}
+    allowed = {"root", "scanDepth", "port", "vramWarnPercent", "enabledFolders"}
     unknown = [k for k in payload if k not in allowed]
     if unknown:
         raise ConfigError(f"Unknown setting: {unknown[0]}.", unknown[0])
@@ -299,13 +299,14 @@ def apply_settings(cfg: dict[str, Any], payload: Any) -> tuple[dict[str, Any], l
         if value != cfg["vramWarnPercent"]:
             new_cfg["vramWarnPercent"] = value
             changed.append("vramWarnPercent")
-    if "disabledFolders" in payload:
-        value = validate_disabled_folders(payload["disabledFolders"])
-        old_keys = [p.casefold() for p in cfg.get("disabledFolders", [])]
-        new_keys = [p.casefold() for p in value]
+    if "enabledFolders" in payload:
+        value = validate_enabled_folders(payload["enabledFolders"])
+        old_val = cfg.get("enabledFolders")
+        old_keys = None if old_val is None else [p.casefold() for p in old_val]
+        new_keys = None if value is None else [p.casefold() for p in value]
         if new_keys != old_keys:
-            new_cfg["disabledFolders"] = value
-            changed.append("disabledFolders")
+            new_cfg["enabledFolders"] = value
+            changed.append("enabledFolders")
 
     return new_cfg, changed
 
@@ -319,7 +320,7 @@ def public_settings(cfg: dict[str, Any], active_port: int, urls: list[str] | Non
         "scanDepth": cfg["scanDepth"],
         "nameContains": cfg["nameContains"],
         "extension": cfg["extension"],
-        "disabledFolders": list(cfg.get("disabledFolders", [])),
+        "enabledFolders": None if cfg.get("enabledFolders") is None else list(cfg["enabledFolders"]),
         "vramWarnPercent": cfg["vramWarnPercent"],
         "monitorIntervalSeconds": cfg["monitorIntervalSeconds"],
         "authEnabled": bool(cfg["auth"]["enabled"]),

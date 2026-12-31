@@ -38,6 +38,7 @@ def _default_web_dir() -> Path:
 
 WEB_DIR = _default_web_dir()
 MAX_BODY_BYTES = 32 * 1024
+MAX_SCRIPT_PREVIEW_BYTES = 256 * 1024
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -60,7 +61,7 @@ _STATIC_FILES = {
     "/favicon.ico": ("favicon.svg", "image/svg+xml"),
 }
 
-_SCRIPT_ROUTE = re.compile(r"^/api/scripts/([0-9a-f]{16})/(start|stop|restart|logs|logs/download)$")
+_SCRIPT_ROUTE = re.compile(r"^/api/scripts/([0-9a-f]{16})/(start|stop|restart|source|logs|logs/download)$")
 
 
 class ApiError(Exception):
@@ -140,7 +141,7 @@ class DockApp:
             cfg["scanDepth"],
             cfg["nameContains"],
             cfg["extension"],
-            cfg.get("disabledFolders", []),
+            cfg.get("enabledFolders"),
         )
         self.procs = ProcessManager(self.logs_dir)
         self.monitor = SystemMonitor(self.procs, interval=cfg["monitorIntervalSeconds"])
@@ -213,12 +214,14 @@ class DockApp:
             new_cfg["_created"] = False
             with self._cfg_lock:
                 self.cfg = new_cfg
-            if "root" in changed or "scanDepth" in changed or "disabledFolders" in changed:
-                self.catalog_mgr.configure(
-                    root=new_cfg["root"] if "root" in changed else None,
-                    scan_depth=new_cfg["scanDepth"] if "scanDepth" in changed else None,
-                    disabled_folders=new_cfg["disabledFolders"] if "disabledFolders" in changed else None,
-                )
+            if "root" in changed or "scanDepth" in changed or "enabledFolders" in changed:
+                cfg_kwargs: dict[str, Any] = {
+                    "root": new_cfg["root"] if "root" in changed else None,
+                    "scan_depth": new_cfg["scanDepth"] if "scanDepth" in changed else None,
+                }
+                if "enabledFolders" in changed:
+                    cfg_kwargs["enabled_folders"] = new_cfg["enabledFolders"]
+                self.catalog_mgr.configure(**cfg_kwargs)
                 self.catalog_mgr.get(force=True)
             return {
                 "settings": self.public_settings(),
@@ -262,6 +265,43 @@ class DockApp:
         if not inside or not os.path.isfile(bat_path):
             raise ApiError(409, "script_missing", "The script file no longer exists on disk. Rescan the folder.")
         return script, bat_path
+
+    def read_script_source(self, sid: str) -> dict[str, Any]:
+        script, bat_path = self._resolve_script(sid)
+        root_real = os.path.realpath(self.catalog_mgr.get()["root"])
+        bat_real = os.path.realpath(bat_path)
+        try:
+            inside_real = os.path.commonpath([root_real, bat_real]) == root_real
+        except ValueError:
+            inside_real = False
+        if not inside_real or os.path.islink(bat_path):
+            raise ApiError(403, "forbidden", "Refusing to read a script that points outside the launcher root.")
+        try:
+            st = os.stat(bat_path)
+            with open(bat_path, "rb") as fh:
+                raw = fh.read(MAX_SCRIPT_PREVIEW_BYTES + 1)
+        except OSError as exc:
+            raise ApiError(404, "script_unreadable", f"Could not read {script['filename']}: {exc.strerror or exc}") from exc
+        truncated = len(raw) > MAX_SCRIPT_PREVIEW_BYTES
+        if truncated:
+            raw = raw[:MAX_SCRIPT_PREVIEW_BYTES]
+        text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        line_count = len(text.split("\n")) if text else 0
+        return {
+            "script": {
+                "id": script["id"],
+                "name": script.get("name") or script["filename"],
+                "filename": script["filename"],
+                "relPath": script["relPath"],
+                "alias": script.get("alias"),
+            },
+            "path": bat_path,
+            "sizeBytes": int(st.st_size),
+            "modifiedAt": float(st.st_mtime),
+            "lineCount": line_count,
+            "truncated": truncated,
+            "content": text,
+        }
 
     def start_script(self, sid: str, confirm_vram: bool) -> dict[str, Any]:
         script, bat_path = self._resolve_script(sid)
@@ -541,6 +581,12 @@ class DockHandler(BaseHTTPRequestHandler):
         if not match:
             raise ApiError(404, "not_found", "Unknown API endpoint.")
         sid, action = match.group(1), match.group(2)
+
+        if action == "source":
+            if method not in ("GET", "HEAD"):
+                raise ApiError(405, "method_not_allowed", "Method not allowed.")
+            self._send_json(200, self.app.read_script_source(sid))
+            return
 
         if action == "logs" and method in ("GET", "HEAD"):
             raw_after = (query.get("after") or ["0"])[0]

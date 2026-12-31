@@ -159,13 +159,21 @@ class ConfigFileTests(unittest.TestCase):
             self.load()
         self.assertEqual(ctx.exception.field, "auth.token")
 
-    def test_disabled_folders_validation(self):
+    def test_enabled_folders_validation(self):
         self.load(root=str(self.root))
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        data["disabledFolders"] = ["sub\\nested\\", "SUB/nested", "other", "  "]
+        data["enabledFolders"] = None
+        self.write_raw(data)
+        self.assertIsNone(self.load()["enabledFolders"])
+
+        data["enabledFolders"] = []
+        self.write_raw(data)
+        self.assertEqual(self.load()["enabledFolders"], [])
+
+        data["enabledFolders"] = ["sub\\nested\\", "SUB/nested", "other", "  "]
         self.write_raw(data)
         cfg = self.load()
-        self.assertEqual(cfg["disabledFolders"], ["other", "sub/nested"])
+        self.assertEqual(cfg["enabledFolders"], ["other", "sub/nested"])
 
         for bad in (
             "not-a-list",
@@ -177,11 +185,11 @@ class ConfigFileTests(unittest.TestCase):
             ["."],
         ):
             with self.subTest(bad=bad):
-                data["disabledFolders"] = bad
+                data["enabledFolders"] = bad
                 self.write_raw(data)
                 with self.assertRaises(C.ConfigError) as ctx:
                     self.load()
-                self.assertEqual(ctx.exception.field, "disabledFolders")
+                self.assertEqual(ctx.exception.field, "enabledFolders")
 
     def test_auth_disabled_override(self):
         cfg = self.load(root=str(self.root), auth_enabled=False)
@@ -221,12 +229,19 @@ class ApplySettingsTests(unittest.TestCase):
         self.assertEqual(changed, ["root"])
         self.assertEqual(new_cfg["root"], os.path.normpath(str(self.other)))
 
-    def test_disabled_folders_setting_change_and_noop(self):
-        new_cfg, changed = C.apply_settings(self.cfg, {"disabledFolders": ["B\\x", "a"]})
-        self.assertEqual(changed, ["disabledFolders"])
-        self.assertEqual(new_cfg["disabledFolders"], ["a", "B/x"])
-        _same, changed2 = C.apply_settings(new_cfg, {"disabledFolders": ["a", "b/x"]})
+    def test_enabled_folders_setting_change_and_noop(self):
+        self.assertIsNone(self.cfg["enabledFolders"])
+        empty_cfg, changed0 = C.apply_settings(self.cfg, {"enabledFolders": []})
+        self.assertEqual(changed0, ["enabledFolders"])
+        self.assertEqual(empty_cfg["enabledFolders"], [])
+        new_cfg, changed = C.apply_settings(empty_cfg, {"enabledFolders": ["B\\x", "a"]})
+        self.assertEqual(changed, ["enabledFolders"])
+        self.assertEqual(new_cfg["enabledFolders"], ["a", "B/x"])
+        _same, changed2 = C.apply_settings(new_cfg, {"enabledFolders": ["a", "b/x"]})
         self.assertEqual(changed2, [])
+        reset_cfg, changed3 = C.apply_settings(new_cfg, {"enabledFolders": None})
+        self.assertEqual(changed3, ["enabledFolders"])
+        self.assertIsNone(reset_cfg["enabledFolders"])
 
     def test_unknown_and_invalid_payloads(self):
         with self.assertRaises(C.ConfigError):
@@ -252,7 +267,7 @@ class PublicSettingsTests(unittest.TestCase):
             self.assertEqual(public["activePort"], 8765)
             self.assertEqual(public["urls"], ["http://localhost:8765"])
             self.assertTrue(public["authEnabled"])
-            self.assertEqual(public["disabledFolders"], [])
+            self.assertIsNone(public["enabledFolders"])
             self.assertNotIn("token", json.dumps(public))
             self.assertNotIn("auth", public)
         finally:

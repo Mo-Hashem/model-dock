@@ -121,13 +121,13 @@ def script_id(rel_path: str) -> str:
     return hashlib.sha1(rel_path.replace("\\", "/").casefold().encode("utf-8")).hexdigest()[:16]
 
 
-def _normalize_disabled(disabled_folders: list[str] | set[str] | None) -> tuple[list[str], list[str]]:
-    if not disabled_folders:
-        return [], []
+def _normalize_enabled(enabled_folders: list[str] | set[str] | None) -> tuple[list[str] | None, list[str] | None]:
+    if enabled_folders is None:
+        return None, None
     clean: list[str] = []
     keys: list[str] = []
     seen: set[str] = set()
-    for item in disabled_folders:
+    for item in enabled_folders:
         if not isinstance(item, str):
             continue
         parts = [p for p in item.replace("\\", "/").split("/") if p]
@@ -144,17 +144,21 @@ def _normalize_disabled(disabled_folders: list[str] | set[str] | None) -> tuple[
     return clean, keys
 
 
-def is_folder_disabled(rel_dir: str, disabled_keys: list[str] | set[str]) -> bool:
-    if not rel_dir or not disabled_keys:
+def is_folder_enabled(rel_dir: str, enabled_keys: list[str] | set[str] | None) -> bool:
+    if not rel_dir:
+        return True
+    if enabled_keys is None:
+        return True
+    if not enabled_keys:
         return False
     norm = rel_dir.replace("\\", "/").strip("/").casefold()
     if not norm:
-        return False
-    for disabled in disabled_keys:
-        d = disabled.replace("\\", "/").strip("/").casefold()
-        if not d:
+        return True
+    for enabled in enabled_keys:
+        e = enabled.replace("\\", "/").strip("/").casefold()
+        if not e:
             continue
-        if norm == d or norm.startswith(d + "/"):
+        if norm == e or norm.startswith(e + "/"):
             return True
     return False
 
@@ -178,32 +182,35 @@ def scan_root(
     max_depth: int = 3,
     name_contains: str = "run",
     extension: str = ".bat",
-    disabled_folders: list[str] | set[str] | None = None,
+    enabled_folders: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Scan root + max_depth folder levels below it for matching batch files.
 
     A folder at level N contains files at depth N (root files are level 0).
     Directories are visited through level max_depth; level max_depth+1 is never read.
-    Disabled folders (and their descendants) are omitted from `folders`, `scriptCount`,
-    and `folderCount`, while still appearing in `allFolders` for Settings.
+    When `enabled_folders` is a list (whitelist), only those subfolders and their
+    descendants appear in `folders`, `scriptCount`, and `folderCount` (Root stays
+    visible), while all discovered folders remain in `allFolders` for Settings.
+    When `enabled_folders` is None, all discovered folders are visible.
     """
     scanned_at = time.time()
     warnings: list[str] = []
     all_folders: list[dict[str, Any]] = []
     needle = name_contains.casefold()
     ext = extension.casefold()
-    disabled_clean, disabled_keys = _normalize_disabled(disabled_folders)
+    enabled_clean, enabled_keys = _normalize_enabled(enabled_folders)
+    rev_filter = "*" if enabled_keys is None else ",".join(enabled_keys)
 
     if not root or not os.path.isdir(root):
         catalog = {
             "root": root,
             "scanDepth": max_depth,
             "scannedAt": scanned_at,
-            "revision": hashlib.sha1(f"missing|{root}|{','.join(disabled_keys)}".encode("utf-8")).hexdigest()[:12],
+            "revision": hashlib.sha1(f"missing|{root}|{rev_filter}".encode("utf-8")).hexdigest()[:12],
             "warnings": [f"Root folder is unavailable: {root}"],
             "folders": [],
             "allFolders": [],
-            "disabledFolders": disabled_clean,
+            "enabledFolders": enabled_clean,
             "scriptCount": 0,
             "folderCount": 0,
         }
@@ -293,24 +300,25 @@ def scan_root(
     folder_summaries: list[dict[str, Any]] = []
     visible_scripts = 0
     for folder in all_folders:
-        disabled = is_folder_disabled(folder["path"], disabled_keys)
+        enabled = is_folder_enabled(folder["path"], enabled_keys)
         folder_summaries.append(
             {
                 "path": folder["path"],
                 "label": folder["label"],
                 "depth": folder["depth"],
                 "scriptCount": len(folder["scripts"]),
-                "disabled": disabled,
+                "enabled": enabled,
+                "disabled": not enabled,
             }
         )
-        if not disabled:
+        if enabled:
             visible_folders.append(folder)
             visible_scripts += len(folder["scripts"])
 
     signature = {
         "root": root,
         "scanDepth": max_depth,
-        "disabledFolders": disabled_keys,
+        "enabledFolders": enabled_keys,
         "folders": [[f["path"], [[s["relPath"], s["name"]] for s in f["scripts"]]] for f in visible_folders],
         "allFolders": [[f["path"], f["scriptCount"], f["disabled"]] for f in folder_summaries],
     }
@@ -326,7 +334,7 @@ def scan_root(
         "warnings": warnings,
         "folders": visible_folders,
         "allFolders": folder_summaries,
-        "disabledFolders": disabled_clean,
+        "enabledFolders": enabled_clean,
         "scriptCount": visible_scripts,
         "folderCount": len(visible_folders),
     }
@@ -343,6 +351,9 @@ def find_script(catalog: dict[str, Any], sid: str) -> dict[str, Any] | None:
     return None
 
 
+_UNSET: Any = object()
+
+
 class CatalogManager:
     """Caches the scan for `max_age` seconds and rescans on demand."""
 
@@ -352,7 +363,7 @@ class CatalogManager:
         scan_depth: int,
         name_contains: str = "run",
         extension: str = ".bat",
-        disabled_folders: list[str] | None = None,
+        enabled_folders: list[str] | None = None,
         max_age: float = 10.0,
     ):
         self._lock = threading.RLock()
@@ -360,7 +371,7 @@ class CatalogManager:
         self._scan_depth = scan_depth
         self._name_contains = name_contains
         self._extension = extension
-        self._disabled_folders = list(disabled_folders or [])
+        self._enabled_folders: list[str] | None = None if enabled_folders is None else list(enabled_folders)
         self._max_age = max_age
         self._catalog: dict[str, Any] | None = None
         self._last_mono = 0.0
@@ -376,23 +387,23 @@ class CatalogManager:
             return self._scan_depth
 
     @property
-    def disabled_folders(self) -> list[str]:
+    def enabled_folders(self) -> list[str] | None:
         with self._lock:
-            return list(self._disabled_folders)
+            return None if self._enabled_folders is None else list(self._enabled_folders)
 
     def configure(
         self,
         root: str | None = None,
         scan_depth: int | None = None,
-        disabled_folders: list[str] | None = None,
+        enabled_folders: Any = _UNSET,
     ) -> None:
         with self._lock:
             if root is not None:
                 self._root = root
             if scan_depth is not None:
                 self._scan_depth = scan_depth
-            if disabled_folders is not None:
-                self._disabled_folders = list(disabled_folders)
+            if enabled_folders is not _UNSET:
+                self._enabled_folders = None if enabled_folders is None else list(enabled_folders)
             self._last_mono = 0.0
 
     def get(self, force: bool = False) -> dict[str, Any]:
@@ -404,7 +415,7 @@ class CatalogManager:
                     self._scan_depth,
                     self._name_contains,
                     self._extension,
-                    self._disabled_folders,
+                    self._enabled_folders,
                 )
                 self._last_mono = now
             # Return a shallow copy so callers cannot mutate the cache.
@@ -412,5 +423,6 @@ class CatalogManager:
             catalog["warnings"] = list(catalog["warnings"])
             catalog["folders"] = list(catalog["folders"])
             catalog["allFolders"] = list(catalog.get("allFolders", []))
-            catalog["disabledFolders"] = list(catalog.get("disabledFolders", []))
+            ef = catalog.get("enabledFolders")
+            catalog["enabledFolders"] = None if ef is None else list(ef)
             return catalog

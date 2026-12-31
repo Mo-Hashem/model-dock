@@ -133,17 +133,37 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(by_file["run-var.bat"]["name"], "var")
         self.assertEqual(by_file["run-chat.bat"]["name"], "chat-demo-7b · chat")
 
-    def test_disabled_folders_hide_exact_and_subfolders(self):
+    def test_enabled_folders_whitelist_and_subfolders(self):
+        touch(self.root / "other" / "run_other.bat")
         before = scanner.scan_root(str(self.root), max_depth=3)
-        catalog = scanner.scan_root(str(self.root), max_depth=3, disabled_folders=["SUB"])
+        self.assertIsNone(before["enabledFolders"])
+        self.assertIn("other/run_other.bat", self.rel_paths(before))
+
+        # Whitelisting "SUB" shows Root + sub + sub/deep, hides other
+        catalog = scanner.scan_root(str(self.root), max_depth=3, enabled_folders=["SUB"])
         self.assertNotEqual(before["revision"], catalog["revision"])
-        self.assertEqual(self.rel_paths(catalog), ["RUN_UPPER.BAT", "run_alpha.bat"])
-        self.assertEqual(catalog["scriptCount"], 2)
-        self.assertEqual(catalog["folderCount"], 1)
+        self.assertEqual(
+            self.rel_paths(catalog),
+            ["RUN_UPPER.BAT", "run_alpha.bat", "sub/deep/run_gamma.bat", "sub/run_beta.bat"],
+        )
+        self.assertEqual(catalog["scriptCount"], 4)
+        self.assertEqual(catalog["folderCount"], 3)
         all_by_path = {f["path"]: f for f in catalog["allFolders"]}
+        self.assertTrue(all_by_path[""]["enabled"])
         self.assertFalse(all_by_path[""]["disabled"])
-        self.assertTrue(all_by_path["sub"]["disabled"])
-        self.assertTrue(all_by_path["sub/deep"]["disabled"])
+        self.assertTrue(all_by_path["sub"]["enabled"])
+        self.assertTrue(all_by_path["sub/deep"]["enabled"])
+        self.assertFalse(all_by_path["other"]["enabled"])
+        self.assertTrue(all_by_path["other"]["disabled"])
+
+        # Empty whitelist hides all subfolders, keeps Root visible
+        empty = scanner.scan_root(str(self.root), max_depth=3, enabled_folders=[])
+        self.assertEqual(self.rel_paths(empty), ["RUN_UPPER.BAT", "run_alpha.bat"])
+        self.assertEqual(empty["folderCount"], 1)
+
+        # Whitelisting only a nested child shows that child without its parent
+        nested = scanner.scan_root(str(self.root), max_depth=3, enabled_folders=["sub/deep"])
+        self.assertEqual(self.rel_paths(nested), ["RUN_UPPER.BAT", "run_alpha.bat", "sub/deep/run_gamma.bat"])
 
     def test_find_script(self):
         catalog = scanner.scan_root(str(self.root), max_depth=3)
@@ -210,15 +230,21 @@ class CatalogManagerTests(unittest.TestCase):
         self.assertEqual(mgr.root, str(other))
         self.assertEqual(mgr.get()["scriptCount"], 1)
 
-    def test_configure_disabled_folders(self):
-        touch(self.root / "hidden" / "run_hidden.bat")
+    def test_configure_enabled_folders(self):
+        touch(self.root / "allowed" / "run_ok.bat")
+        touch(self.root / "noise" / "run_skip.bat")
         mgr = scanner.CatalogManager(str(self.root), 3, max_age=3600)
-        self.assertEqual(mgr.get()["scriptCount"], 2)
-        mgr.configure(disabled_folders=["hidden"])
+        self.assertEqual(mgr.get()["scriptCount"], 3)
+        mgr.configure(enabled_folders=["allowed"])
         filtered = mgr.get()
-        self.assertEqual(filtered["scriptCount"], 1)
-        self.assertEqual(filtered["disabledFolders"], ["hidden"])
-        self.assertEqual(len(filtered["allFolders"]), 2)
+        self.assertEqual(filtered["scriptCount"], 2)
+        self.assertEqual(filtered["enabledFolders"], ["allowed"])
+        self.assertEqual(len(filtered["allFolders"]), 3)
+        mgr.configure(enabled_folders=[])
+        self.assertEqual(mgr.get()["scriptCount"], 1)
+        mgr.configure(enabled_folders=None)
+        self.assertEqual(mgr.get()["scriptCount"], 3)
+        self.assertIsNone(mgr.enabled_folders)
 
     def test_returned_catalog_is_a_shallow_copy(self):
         mgr = scanner.CatalogManager(str(self.root), 3, max_age=3600)

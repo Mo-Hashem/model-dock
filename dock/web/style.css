@@ -1631,6 +1631,18 @@ a.port-chip:hover {
   animation: modalIn 0.18s cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 
+.modal.modal-wide {
+  width: min(920px, 100%);
+  display: flex;
+  flex-direction: column;
+}
+
+.modal.modal-wide .modal-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .modal:focus {
   outline: none;
 }
@@ -1869,11 +1881,10 @@ a.port-chip:hover {
 
 .folder-picker-row.is-disabled .folder-picker-path {
   color: var(--faint);
-  text-decoration: line-through;
 }
 
-.folder-picker-row.is-parent-hidden {
-  opacity: 0.65;
+.folder-picker-row.is-parent-enabled {
+  opacity: 0.72;
   cursor: default;
 }
 
@@ -1883,6 +1894,106 @@ a.port-chip:hover {
   color: var(--faint);
   text-align: center;
 }
+
+/* Read-only batch script preview modal */
+.script-peek-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.script-preview-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.script-preview-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.script-preview-note {
+  padding: 7px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.script-preview {
+  max-height: min(62vh, 560px);
+  min-height: 180px;
+  overflow: auto;
+  padding: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #050b11;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: #d3e4ef;
+  scrollbar-color: rgba(146, 179, 204, 0.35) transparent;
+}
+
+.script-preview:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent-line);
+}
+
+.script-code-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 14px 0 8px;
+}
+
+.script-code-row:hover {
+  background: rgba(148, 180, 204, 0.05);
+}
+
+.script-line-num {
+  text-align: right;
+  color: var(--faint);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.script-line-text {
+  white-space: pre;
+  min-width: 0;
+}
+
+.script-preview.wrap .script-line-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.script-preview-status {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--faint);
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+.script-preview-status.error {
+  color: #fca5a5;
+}
+
+.bat-comment { color: #6d8597; font-style: italic; }
+.bat-keyword { color: #7dd3fc; font-weight: 600; }
+.bat-flag { color: #5eead4; }
+.bat-string { color: #fde68a; }
+.bat-var { color: #c4b5fd; }
+.bat-punct { color: #94a3b8; }
 
 /* ------------------------------------------------------------------ */
 /* Toasts                                                              */
