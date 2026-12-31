@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 
 from .config import ConfigError, load_config
 from .server import APP_VERSION, DockApp, build_http_server
+from .tui import DockTUI, can_use_tui
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,7 +32,35 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("on", "off"),
         help="Require the access token (default on).",
     )
+    parser.add_argument(
+        "--no-tui",
+        action="store_true",
+        help="Disable the interactive host console TUI and print the plain banner instead.",
+    )
     return parser
+
+
+def _print_banner(cfg: dict, app: DockApp) -> None:
+    port = app.active_port
+    print()
+    print(f"  Model Dock {APP_VERSION}")
+    print("  " + "-" * 52)
+    print(f"  Local:    http://localhost:{port}")
+    for url in app.urls:
+        print(f"  Network:  {url}")
+    if cfg["auth"]["enabled"]:
+        print(f"  Token:    {cfg['auth']['token']}")
+        print("            Enter this token once per browser/device.")
+    else:
+        print("  Auth:     DISABLED - anyone on this network can launch scripts.")
+    print(f"  Root:     {cfg['root']}")
+    print(f"  Scan:     depth {cfg['scanDepth']} | VRAM warning at {cfg['vramWarnPercent']}%")
+    if cfg.get("_created"):
+        print(f"  Config:   created {cfg['_path']} (change the root in Settings)")
+    else:
+        print(f"  Config:   {cfg['_path']}")
+    print("  Press Ctrl+C to stop. Running models are stopped when Model Dock exits.")
+    print()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,28 +92,34 @@ def main(argv: list[str] | None = None) -> int:
         app.close()
         return 1
 
-    port = app.active_port
-    print()
-    print(f"  Model Dock {APP_VERSION}")
-    print("  " + "-" * 52)
-    print(f"  Local:    http://localhost:{port}")
-    for url in app.urls:
-        print(f"  Network:  {url}")
-    if cfg["auth"]["enabled"]:
-        print(f"  Token:    {cfg['auth']['token']}")
-        print("            Enter this token once per browser/device.")
-    else:
-        print("  Auth:     DISABLED - anyone on this network can launch scripts.")
-    print(f"  Root:     {cfg['root']}")
-    print(f"  Scan:     depth {cfg['scanDepth']} | VRAM warning at {cfg['vramWarnPercent']}%")
-    if cfg.get("_created"):
-        print(f"  Config:   created {cfg['_path']} (change the root in Settings)")
-    else:
-        print(f"  Config:   {cfg['_path']}")
-    print("  Press Ctrl+C to stop. Running models are stopped when Model Dock exits.")
-    print()
-
+    use_tui = (not args.no_tui) and can_use_tui()
     app.start_background()
+    if use_tui:
+        srv_thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.3},
+            name="dock-http",
+            daemon=True,
+        )
+        srv_thread.start()
+        try:
+            DockTUI(app).run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            print("\nStopping Model Dock and managed processes...")
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+            srv_thread.join(timeout=3.0)
+            try:
+                server.server_close()
+            finally:
+                app.close()
+        return 0
+
+    _print_banner(cfg, app)
     try:
         server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
