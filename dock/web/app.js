@@ -1661,6 +1661,9 @@
     inline.append(depthField.wrap, vramField.wrap);
 
     // Visible folders whitelist (only checked folders & their subfolders show up).
+    // Rendered as a collapsible tree built client-side from the flat
+    // catalog.allFolders list; intermediate folders with no scripts of
+    // their own are synthesized so e.g. images/flux nests under images.
     const catalog = state.catalog || {};
     const discovered = Array.isArray(catalog.allFolders) ? catalog.allFolders : [];
     const savedEnabled = Array.isArray(s.enabledFolders) ? s.enabledFolders : null;
@@ -1684,33 +1687,118 @@
       const key = f.path.toLowerCase();
       if (seenPaths.has(key)) continue;
       seenPaths.add(key);
-      folderItems.push({ path: f.path, key, scriptCount: Number(f.scriptCount) || 0, missing: false });
+      folderItems.push({ path: f.path, key, scriptCount: Number(f.scriptCount) || 0, missing: false, discovered: true });
     }
     for (const [key, cleanPath] of enabledMap) {
       if (seenPaths.has(key)) continue;
       seenPaths.add(key);
-      folderItems.push({ path: cleanPath, key, scriptCount: 0, missing: true });
+      folderItems.push({ path: cleanPath, key, scriptCount: 0, missing: true, discovered: false });
     }
-    folderItems.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
 
+    // Tree nodes: { path, key, segment, scriptCount, missing, discovered,
+    //               children, subtreeCount, hasDiscovered, refs }
+    const treeRoots = [];
+    const treeNodes = [];
+    const nodeByKey = new Map();
+    const getOrCreateNode = (prefix, segment) => {
+      const key = prefix.toLowerCase();
+      let node = nodeByKey.get(key);
+      if (!node) {
+        node = {
+          path: prefix,
+          key,
+          segment,
+          scriptCount: 0,
+          missing: false,
+          discovered: false,
+          children: [],
+          subtreeCount: 0,
+          hasDiscovered: false,
+          refs: null,
+        };
+        nodeByKey.set(key, node);
+        treeNodes.push(node);
+        if (!key.includes('/')) {
+          treeRoots.push(node);
+        } else {
+          const parent = nodeByKey.get(key.slice(0, key.lastIndexOf('/')));
+          if (parent) parent.children.push(node);
+        }
+      }
+      return node;
+    };
+    for (const item of folderItems) {
+      let prefix = '';
+      let node = null;
+      for (const segment of item.path.split('/').filter(Boolean)) {
+        prefix = prefix ? `${prefix}/${segment}` : segment;
+        node = getOrCreateNode(prefix, segment);
+      }
+      if (node) {
+        node.scriptCount = item.scriptCount;
+        node.missing = item.missing;
+        node.discovered = item.discovered;
+      }
+    }
+    const sortTree = (nodes) => {
+      nodes.sort((a, b) => a.segment.localeCompare(b.segment, undefined, { numeric: true, sensitivity: 'base' }));
+      for (const n of nodes) sortTree(n.children);
+    };
+    sortTree(treeRoots);
+    const computeTreeCounts = (node) => {
+      node.subtreeCount = node.scriptCount;
+      node.hasDiscovered = node.discovered;
+      for (const child of node.children) {
+        computeTreeCounts(child);
+        node.subtreeCount += child.subtreeCount;
+        node.hasDiscovered = node.hasDiscovered || child.hasDiscovered;
+      }
+    };
+    for (const root of treeRoots) computeTreeCounts(root);
+
+    const isStrictAncestor = (ancestorKey, key) => key.startsWith(`${ancestorKey}/`);
     const isEnabledByParent = (key) => {
       for (const ek of enabledMap.keys()) {
-        if (ek !== key && key.startsWith(`${ek}/`)) return true;
+        if (isStrictAncestor(ek, key)) return true;
       }
       return false;
     };
-
-    const seedTopLevelAll = () => {
-      enabledMap.clear();
-      const ordered = folderItems.filter((it) => !it.missing).sort((a, b) => a.path.length - b.path.length);
-      for (const it of ordered) {
-        if (!isEnabledByParent(it.key)) enabledMap.set(it.key, it.path);
+    const hasEnabledDescendant = (key) => {
+      for (const ek of enabledMap.keys()) {
+        if (isStrictAncestor(key, ek)) return true;
+      }
+      return false;
+    };
+    // Checking a parent covers its descendants, so drop their entries;
+    // unchecking the parent then turns the whole subtree off.
+    const pruneDescendants = (key) => {
+      for (const ek of [...enabledMap.keys()]) {
+        if (isStrictAncestor(key, ek)) enabledMap.delete(ek);
       }
     };
+    const pruneToTopmost = () => {
+      for (const ek of [...enabledMap.keys()]) {
+        for (const other of enabledMap.keys()) {
+          if (other !== ek && isStrictAncestor(other, ek)) {
+            enabledMap.delete(ek);
+            break;
+          }
+        }
+      }
+    };
+    const seedTopLevelAll = () => {
+      enabledMap.clear();
+      for (const root of treeRoots) {
+        if (root.hasDiscovered) enabledMap.set(root.key, root.path);
+      }
+    };
+    const topmostEnabledPaths = () => {
+      pruneToTopmost();
+      return Array.from(enabledMap.values());
+    };
 
-    if (isUnrestricted) {
-      seedTopLevelAll();
-    }
+    if (!isUnrestricted) pruneToTopmost();
+    if (isUnrestricted) seedTopLevelAll();
 
     const folderSection = document.createElement('div');
     folderSection.className = 'field';
@@ -1729,30 +1817,110 @@
     hideAllBtn.type = 'button';
     hideAllBtn.className = 'link-btn';
     hideAllBtn.textContent = 'Clear';
-    folderTools.append(showAllBtn, hideAllBtn);
+    const expandAllBtn = document.createElement('button');
+    expandAllBtn.type = 'button';
+    expandAllBtn.className = 'link-btn';
+    expandAllBtn.textContent = 'Expand all';
+    const collapseAllBtn = document.createElement('button');
+    collapseAllBtn.type = 'button';
+    collapseAllBtn.className = 'link-btn';
+    collapseAllBtn.textContent = 'Collapse all';
+    folderTools.append(showAllBtn, hideAllBtn, expandAllBtn, collapseAllBtn);
     folderHead.append(folderLabel, folderTools);
 
     const folderList = document.createElement('div');
     folderList.className = 'folder-picker-list';
-    const folderRows = [];
 
-    const syncFolderRows = () => {
-      for (const row of folderRows) {
-        const parentOn = isEnabledByParent(row.item.key);
-        const explicitlyOn = enabledMap.has(row.item.key);
-        const effectiveOn = explicitlyOn || parentOn;
-        row.input.checked = effectiveOn;
-        row.input.disabled = parentOn;
-        row.el.classList.toggle('is-disabled', !effectiveOn);
-        row.el.classList.toggle('is-parent-enabled', parentOn);
-        if (row.item.missing) {
-          row.badge.textContent = explicitlyOn ? 'missing · allowed' : 'will remove';
-        } else if (parentOn) {
-          row.badge.textContent = 'via parent';
+    const syncFolderTree = () => {
+      for (const node of treeNodes) {
+        const { el, input, badge } = node.refs;
+        const parentOn = isEnabledByParent(node.key);
+        const explicit = enabledMap.has(node.key);
+        const descendantOn = hasEnabledDescendant(node.key);
+        const effective = explicit || parentOn;
+        input.checked = effective;
+        input.indeterminate = !effective && descendantOn;
+        input.disabled = parentOn;
+        el.classList.toggle('is-disabled', !effective);
+        el.classList.toggle('is-parent-enabled', parentOn);
+        el.classList.toggle('is-partial', !effective && descendantOn);
+        if (parentOn) {
+          badge.textContent = 'via parent';
+        } else if (node.missing) {
+          badge.textContent = explicit ? 'missing · allowed' : descendantOn ? 'missing · partial' : 'will remove';
+        } else if (node.scriptCount === node.subtreeCount) {
+          badge.textContent = plural(node.subtreeCount, 'script', 'scripts');
         } else {
-          row.badge.textContent = plural(row.item.scriptCount, 'script', 'scripts');
+          badge.textContent = `${node.scriptCount} here · ${node.subtreeCount} total`;
         }
       }
+    };
+
+    const setNodeExpanded = (node, expanded) => {
+      if (!node.refs || !node.refs.chevron) return;
+      node.refs.childrenEl.hidden = !expanded;
+      node.refs.el.classList.toggle('is-expanded', expanded);
+      node.refs.chevron.setAttribute('aria-expanded', String(expanded));
+      node.refs.chevron.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${node.path}`);
+    };
+    const setAllExpanded = (expanded) => {
+      for (const node of treeNodes) setNodeExpanded(node, expanded);
+    };
+
+    const buildTree = (node, container) => {
+      const row = document.createElement('div');
+      row.className = `folder-picker-row${node.children.length ? ' has-children is-expanded' : ''}`;
+      let chevronBtn = null;
+      if (node.children.length) {
+        chevronBtn = document.createElement('button');
+        chevronBtn.type = 'button';
+        chevronBtn.className = 'folder-picker-chevron';
+        chevronBtn.setAttribute('aria-expanded', 'true');
+        chevronBtn.setAttribute('aria-label', `Collapse ${node.path}`);
+        chevronBtn.appendChild(iconEl('chevron', 14));
+        // Currently hidden means collapsed, so expand it; currently visible
+        // means expanded, so collapse it. (Passing !hidden as `expanded`
+        // would re-expand an already-expanded node and never collapse.)
+        chevronBtn.addEventListener('click', () => setNodeExpanded(node, node.refs.childrenEl.hidden));
+      } else {
+        const spacer = document.createElement('span');
+        spacer.className = 'folder-picker-chevron';
+        spacer.setAttribute('aria-hidden', 'true');
+        row.appendChild(spacer);
+      }
+      if (chevronBtn) row.appendChild(chevronBtn);
+      const label = document.createElement('label');
+      label.className = 'folder-picker-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      const pathSpan = document.createElement('span');
+      pathSpan.className = 'folder-picker-path';
+      pathSpan.textContent = node.segment;
+      pathSpan.title = node.path;
+      label.append(input, pathSpan);
+      const badge = document.createElement('span');
+      badge.className = 'folder-picker-badge';
+      row.append(label, badge);
+      container.appendChild(row);
+
+      let childrenEl = null;
+      if (node.children.length) {
+        childrenEl = document.createElement('div');
+        childrenEl.className = 'folder-picker-children';
+        container.appendChild(childrenEl);
+        for (const child of node.children) buildTree(child, childrenEl);
+      }
+      node.refs = { el: row, input, badge, childrenEl, chevron: chevronBtn };
+      input.addEventListener('change', () => {
+        whitelistEdited = true;
+        if (input.checked) {
+          enabledMap.set(node.key, node.path);
+          pruneDescendants(node.key);
+        } else {
+          enabledMap.delete(node.key);
+        }
+        syncFolderTree();
+      });
     };
 
     if (!folderItems.length) {
@@ -1762,39 +1930,23 @@
       folderList.appendChild(empty);
       showAllBtn.disabled = true;
       hideAllBtn.disabled = true;
+      expandAllBtn.disabled = true;
+      collapseAllBtn.disabled = true;
     } else {
-      for (const item of folderItems) {
-        const label = document.createElement('label');
-        label.className = 'folder-picker-row';
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        const pathSpan = document.createElement('span');
-        pathSpan.className = 'folder-picker-path';
-        pathSpan.textContent = item.path;
-        pathSpan.title = item.path;
-        const badge = document.createElement('span');
-        badge.className = 'folder-picker-badge';
-        input.addEventListener('change', () => {
-          whitelistEdited = true;
-          if (input.checked) enabledMap.set(item.key, item.path);
-          else enabledMap.delete(item.key);
-          syncFolderRows();
-        });
-        label.append(input, pathSpan, badge);
-        folderList.appendChild(label);
-        folderRows.push({ item, el: label, input, badge });
-      }
+      for (const root of treeRoots) buildTree(root, folderList);
       showAllBtn.addEventListener('click', () => {
         whitelistEdited = true;
         seedTopLevelAll();
-        syncFolderRows();
+        syncFolderTree();
       });
       hideAllBtn.addEventListener('click', () => {
         whitelistEdited = true;
         enabledMap.clear();
-        syncFolderRows();
+        syncFolderTree();
       });
-      syncFolderRows();
+      expandAllBtn.addEventListener('click', () => setAllExpanded(true));
+      collapseAllBtn.addEventListener('click', () => setAllExpanded(false));
+      syncFolderTree();
     }
 
     const folderHint = document.createElement('div');
@@ -1833,7 +1985,7 @@
           scanDepth: readIntField(depthField.input, 'Folder depth', 0, 10),
           vramWarnPercent: readIntField(vramField.input, 'VRAM warning', 0, 100),
           port: readIntField(portField.input, 'Web port', 1, 65535),
-          enabledFolders: isUnrestricted && !whitelistEdited ? null : Array.from(enabledMap.values()),
+          enabledFolders: isUnrestricted && !whitelistEdited ? null : topmostEnabledPaths(),
         };
         if (!payload.root) {
           rootField.input.classList.add('invalid');
